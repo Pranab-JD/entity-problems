@@ -6,23 +6,29 @@ Created on Sat Jun 13 2026
 Plot particle spectra dN/dln(gamma-1) from entity's spectra.*.bp files.
 One panel per species, lines overlaid and coloured by t c / L_x.
 
+Top axis: relativistic gyroradius at B = B_guide in units of the species' own skin depth (cold, total density n_tot):
+    electrons, positrons:  r_L / d_e,   d_e = skindepth0
+    ions:                  r_L / d_i,   d_i = sqrt(m_i/m_e) skindepth0
+    r_L = larmor0 (m_s/m_e) u / B_guide,  u = sqrt(gamma^2 - 1)   =>   r_L / d_s = larmor0 sqrt(m_s/m_e) u / (B_guide skindepth0)
+
 Usage
 -----
     spectra="/scratch/project_465003132/RMR_pair_3D/sigma_10_Z100/RMR/spectra"
     output="/scratch/project_465003132/RMR_pair_3D/sigma_10_Z100/RMR/plots"
 
     srun -N 1 -n 1 python3 -u ../postprocessing/Plot_spectra.py "$spectra" "$output" \
-        --Lx 256 --R 64 --larmor0 0.5 --pair
+        --Lx 256 --R 64 --larmor0 0.5 --skindepth0 1 --pair
 
     Required:
         --Lx          box length along X in code units (sets the t c/L_x normalisation)
         --larmor0     [scales] larmor0, for the gyroradius axis along the top
 
     Optional:
+        --skindepth0  [scales] skindepth0 (default 1), the length unit of the gyroradius axis
         --b-guide     guide field [B0] for the gyroradius axis (default 1)
         --R           tube radius in code units; adds t c/R to the figure title
         --pair        species 2 is a POSITRON (light limits); default treats it as an ION
-        --mass-ratio  species 2 / species 1 mass, for its gyroradius axis (default 1)
+        --mass-ratio  species 2 / species 1 mass; REQUIRED (> 1) when species 2 is an ion
         --species     comma-separated species indices (default "1,2")
         --list_vars   print the BP variable names and exit
 """
@@ -60,6 +66,7 @@ parser.add_argument("outdir",       type=str)
 parser.add_argument("--Lx",         type=float, required=True)
 parser.add_argument("--R",          type=float, default=None, help="tube radius in code units; adds t c/R to the title")
 parser.add_argument("--larmor0",    type=float, required=True)
+parser.add_argument("--skindepth0", type=float, default=1.0, help="[scales] skindepth0: d_e = skindepth0, d_i = sqrt(m_i/m_e) skindepth0")
 parser.add_argument("--b-guide",    dest="b_guide", type=float, default=1.0, help="guide field [B0] for the gyroradius axis")
 parser.add_argument("--mass-ratio", dest="mass_ratio", type=float, default=1.0)
 parser.add_argument("--species",    type=str, default="1,2")
@@ -72,6 +79,7 @@ BASE, OUTDIR = args.base, args.outdir
 SPECIES      = [int(s) for s in args.species.split(",") if s.strip() != ""]
 IS_PAIR      = args.pair
 LX, LARMOR0  = float(args.Lx), float(args.larmor0)
+SKINDEPTH0   = float(args.skindepth0)
 B_GUIDE      = float(args.b_guide)
 R_TUBE       = float(args.R) if args.R is not None else None
 MR           = float(args.mass_ratio)
@@ -80,10 +88,15 @@ if LX <= 0.0:
     parser.error("--Lx must be positive")
 if LARMOR0 <= 0.0:
     parser.error("--larmor0 must be positive")
+if SKINDEPTH0 <= 0.0:
+    parser.error("--skindepth0 must be positive")
 if B_GUIDE == 0.0:
     parser.error("--b-guide must be nonzero")
 if R_TUBE is not None and R_TUBE <= 0.0:
     parser.error("--R must be positive")
+#! an ion with the default mass ratio of 1 silently gives a wrong ion axis
+if (not IS_PAIR) and (2 in SPECIES) and MR <= 1.0:
+    parser.error("species 2 is an ion (no --pair): give its --mass-ratio m_i/m_e > 1")
 
 os.makedirs(OUTDIR, exist_ok=True)
 
@@ -121,15 +134,32 @@ def pick_var(names, candidates, s=None):
 
 def species_info(sp):
     """
-    Label, X limits and the gyroradius scaling for one species index. Species 1 is the electron;
-    species 2 is a positron with --pair and an ion otherwise. r_L = larmor0 * (m/m_e) * u / B_guide, so the heavy
-    species needs the mass ratio in its top axis.
+    Label, X limits, mass m_s/m_e and the skin-depth symbol for one species index.
+    Species 1 is the electron; species 2 is a positron with --pair and an ion otherwise.
     """
     if sp == 1:
-        return "Electron", XLIGHT_MIN, XLIGHT_MAX, 1.0
+        return "Electron", XLIGHT_MIN, XLIGHT_MAX, 1.0, "e"
     if sp == 2:
-        return ("Positron", XLIGHT_MIN, XLIGHT_MAX, 1.0) if IS_PAIR else ("Ion", XION_MIN, XION_MAX, MR)
-    return f"Species {sp}", XLIGHT_MIN, XLIGHT_MAX, 1.0
+        return ("Positron", XLIGHT_MIN, XLIGHT_MAX, 1.0, "e") if IS_PAIR else ("Ion", XION_MIN, XION_MAX, MR, "i")
+    return f"Species {sp}", XLIGHT_MIN, XLIGHT_MAX, 1.0, "e"
+
+def gyroradius_axis(mass_ratio_species):
+    """
+    Forward and inverse maps between gamma - 1 and r_L / d_s for the secondary axis.
+        r_L / d_s = A u,   A = larmor0 sqrt(m_s/m_e) / (|B_guide| skindepth0),   u = sqrt((gamma-1)(gamma+1))
+    The cancellation-free forms u = sqrt(g (g + 2)) and gamma - 1 = u^2 / (sqrt(1 + u^2) + 1) keep ions (gamma - 1 ~ 1e-5) accurate.
+    """
+    scale = LARMOR0 * np.sqrt(mass_ratio_species) / (abs(B_GUIDE) * SKINDEPTH0)
+
+    def to_radius(gamma_minus_one):
+        g = np.clip(np.asarray(gamma_minus_one, dtype=float), 0.0, None)
+        return scale * np.sqrt(g * (g + 2.0))
+
+    def to_gamma_minus_one(radius):
+        u = np.clip(np.asarray(radius, dtype=float), 0.0, None) / scale
+        return u * u / (np.sqrt(1.0 + u * u) + 1.0)
+
+    return to_radius, to_gamma_minus_one, scale
 
 def dN_dlng(bins, counts):
     """
@@ -155,7 +185,7 @@ if args.list_vars:
 #! ============================================================
 #! Read every file:  spectra[sp] = list of (t c/L_x, bins, counts)
 #! ============================================================
-print(f"\nFound {len(files)} spectra files   (L_x = {LX:g}, larmor0 = {LARMOR0:g}, B_guide = {B_GUIDE:g})", flush=True)
+print(f"\nFound {len(files)} spectra files   (L_x = {LX:g}, larmor0 = {LARMOR0:g}, skindepth0 = {SKINDEPTH0:g}, B_guide = {B_GUIDE:g}, mass ratio = {MR:g}, pair = {IS_PAIR})", flush=True)
 
 spectra    = {sp: [] for sp in SPECIES}
 times      = []                                   #! t c / L_x, used for the colour scale
@@ -199,7 +229,7 @@ fig, axs = plt.subplots(1, len(to_plot), figsize=(6 * len(to_plot), 5), squeeze=
 axs = axs[0]
 
 for ax, sp in zip(axs, to_plot):
-    label, xlo, xhi, mass = species_info(sp)
+    label, xlo, xhi, mass, skin_symbol = species_info(sp)
 
     #! Normalisation reference: peak of the EARLIEST spectrum for this species
     t0, bins0, counts0 = spectra[sp][0]
@@ -223,11 +253,11 @@ for ax, sp in zip(axs, to_plot):
     ax.set_xlim(left=xlo, right=xhi)
     ax.set_ylim(bottom=Y_MIN, top=Y_MAX)
 
-    #! top axis: the relativistic gyroradius at B = B_guide, r_L = larmor0 * (m/m_e) * u / B_guide, u = sqrt(gamma^2 - 1)
-    rL   = lambda gm1: LARMOR0 * mass * np.sqrt((gm1 + 1.0) ** 2 - 1.0) / abs(B_GUIDE)
-    gm1  = lambda r:   np.sqrt(1.0 + (r * abs(B_GUIDE) / (LARMOR0 * mass)) ** 2) - 1.0
-    secax = ax.secondary_xaxis("top", functions=(rL, gm1))
-    secax.set_xlabel(r"$r_L/d_e$  (at $B_{\rm guide}$)", fontsize=14)
+    #! top axis: r_L / d_s at B = B_guide, d_s = sqrt(m_s/m_e) skindepth0 (d_e for electrons and positrons, d_i for ions)
+    to_radius, to_gamma_minus_one, axis_scale = gyroradius_axis(mass)
+    print(f"    species {sp}: top axis r_L/d_{skin_symbol} = {axis_scale:.6g} u   (m/m_e = {mass:g}, d_{skin_symbol} = {SKINDEPTH0 * np.sqrt(mass):.6g} code units)", flush=True)
+    secax = ax.secondary_xaxis("top", functions=(to_radius, to_gamma_minus_one))
+    secax.set_xlabel(rf"$r_L/d_{skin_symbol}$  (at $B_{{\rm guide}}$)", fontsize=14)
 
 sm = cm.ScalarMappable(norm=norm, cmap=cmap)
 sm.set_array([])
