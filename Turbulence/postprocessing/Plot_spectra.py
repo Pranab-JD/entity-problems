@@ -17,18 +17,17 @@ Usage
     output="/scratch/project_465003132/RMR_pair_3D/sigma_10_Z100/RMR/plots"
 
     srun -N 1 -n 1 python3 -u ../postprocessing/Plot_spectra.py "$spectra" "$output" \
-        --Lx 256 --R 64 --larmor0 0.5 --skindepth0 1 --pair
+        --Lx 256 --R 64 --larmor0 0.5 --skindepth0 1 --mass-ratio 1
 
     Required:
         --Lx          box length along X in code units (sets the t c/L_x normalisation)
         --larmor0     [scales] larmor0, for the gyroradius axis along the top
+        --mass-ratio  species 2 / species 1 mass: 1 = pair plasma (species 2 = positrons), > 1 = electron-ion plasma (species 2 = ions)
 
     Optional:
         --skindepth0  [scales] skindepth0 (default 1), the length unit of the gyroradius axis
         --b-guide     guide field [B0] for the gyroradius axis (default 1)
         --R           tube radius in code units; adds t c/R to the figure title
-        --pair        species 2 is a POSITRON (light limits); default treats it as an ION
-        --mass-ratio  species 2 / species 1 mass; REQUIRED (> 1) when species 2 is an ion
         --species     comma-separated species indices (default "1,2")
         --list_vars   print the BP variable names and exit
 """
@@ -68,21 +67,20 @@ parser.add_argument("--R",          type=float, default=None, help="tube radius 
 parser.add_argument("--larmor0",    type=float, required=True)
 parser.add_argument("--skindepth0", type=float, default=1.0, help="[scales] skindepth0: d_e = skindepth0, d_i = sqrt(m_i/m_e) skindepth0")
 parser.add_argument("--b-guide",    dest="b_guide", type=float, default=1.0, help="guide field [B0] for the gyroradius axis")
-parser.add_argument("--mass-ratio", dest="mass_ratio", type=float, default=1.0)
+parser.add_argument("--mass-ratio", dest="mass_ratio", type=float, required=True, help="m_2/m_1: 1 = pair plasma, > 1 = electron-ion plasma")
 parser.add_argument("--species",    type=str, default="1,2")
-parser.add_argument("--pair",       action="store_true")
 parser.add_argument("--list_vars",  action="store_true")
 
 args = parser.parse_args()
 
 BASE, OUTDIR = args.base, args.outdir
 SPECIES      = [int(s) for s in args.species.split(",") if s.strip() != ""]
-IS_PAIR      = args.pair
 LX, LARMOR0  = float(args.Lx), float(args.larmor0)
 SKINDEPTH0   = float(args.skindepth0)
 B_GUIDE      = float(args.b_guide)
 R_TUBE       = float(args.R) if args.R is not None else None
 MR           = float(args.mass_ratio)
+IS_PAIR      = (MR == 1.0)                       #! mass ratio 1 -> species 2 = positrons; > 1 -> species 2 = ions
 
 if LX <= 0.0:
     parser.error("--Lx must be positive")
@@ -94,9 +92,8 @@ if B_GUIDE == 0.0:
     parser.error("--b-guide must be nonzero")
 if R_TUBE is not None and R_TUBE <= 0.0:
     parser.error("--R must be positive")
-#! an ion with the default mass ratio of 1 silently gives a wrong ion axis
-if (not IS_PAIR) and (2 in SPECIES) and MR <= 1.0:
-    parser.error("species 2 is an ion (no --pair): give its --mass-ratio m_i/m_e > 1")
+if MR < 1.0:
+    parser.error("--mass-ratio must be >= 1 (species 1 = electrons is the lighter species)")
 
 os.makedirs(OUTDIR, exist_ok=True)
 
@@ -135,7 +132,7 @@ def pick_var(names, candidates, s=None):
 def species_info(sp):
     """
     Label, X limits, mass m_s/m_e and the skin-depth symbol for one species index.
-    Species 1 is the electron; species 2 is a positron with --pair and an ion otherwise.
+    Species 1 is the electron; species 2 is a positron for mass ratio 1 and an ion otherwise.
     """
     if sp == 1:
         return "Electron", XLIGHT_MIN, XLIGHT_MAX, 1.0, "e"
@@ -185,7 +182,7 @@ if args.list_vars:
 #! ============================================================
 #! Read every file:  spectra[sp] = list of (t c/L_x, bins, counts)
 #! ============================================================
-print(f"\nFound {len(files)} spectra files   (L_x = {LX:g}, larmor0 = {LARMOR0:g}, skindepth0 = {SKINDEPTH0:g}, B_guide = {B_GUIDE:g}, mass ratio = {MR:g}, pair = {IS_PAIR})", flush=True)
+print(f"\nFound {len(files)} spectra files   (L_x = {LX:g}, larmor0 = {LARMOR0:g}, skindepth0 = {SKINDEPTH0:g}, B_guide = {B_GUIDE:g}, mass ratio = {MR:g} -> {'pair' if IS_PAIR else 'electron-ion'} plasma)", flush=True)
 
 spectra    = {sp: [] for sp in SPECIES}
 times      = []                                   #! t c / L_x, used for the colour scale
