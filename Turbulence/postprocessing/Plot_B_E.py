@@ -10,27 +10,30 @@ Usage:
     input="/scratch/project_465002528/pjd/turbulence/fields/"
     output="/scratch/project_465002528/pjd/turbulence/plots/"
 
-    srun python3 ../postprocessing/Plot_B_E.py "$input" "$output" --Lx 256.0 --Ly 256.0 --larmor0 10.0
+    srun python3 ../postprocessing/Plot_B_E.py "$input" "$output" --Lx 256.0 --Ly 256.0 --larmor0 10.0 --mass-ratio 1
 
     Required:
-        --Lx        box length along x in code units (d_e)
-        --Ly        box length along y in code units (d_e)
-        --Lz        box length along z in code units (d_e); REQUIRED for a 3D run,
-                    rejected for a 2D run
-        --larmor0   rho0 = m0 c^2 / (e B0) in code units, for Omega_ce t = t B_guide / rho0
+        --Lx          box length along x in code units; the maps are drawn in d_i (mass ratio > 1) or d_e (pair)
+        --Ly          box length along y in code units
+        --Lz          box length along z in code units; REQUIRED for a 3D run,
+                      rejected for a 2D run
+        --larmor0     rho0 = m0 c^2 / (e B0) in code units, for Omega_ce t = t B_guide / rho0
+        --mass-ratio  m_2/m_1: 1 = pair plasma, > 1 = electron-ion plasma (adds Omega_ci t and omega_pi t to the title,
+                      and draws the maps in d_i = sqrt(m_i/m_e) d_e)
 
     Optional:
-        --b-guide   guide field [B0] for Omega_ce (default: 1)
-        --params    Simulation_params.txt to read u_rms from (its "u_perturbed_rms [c] loaded" line);
-                    default: the fields directory's parent, then the fields directory itself
-        --u-rms     turbulent u_rms [c], overriding the value read from Simulation_params.txt;
-                    gives t_eddy = 1 / (k_min u_rms), k_min = 2 pi / L_x
-        --t-eddy    outer-scale eddy turnover time [1/w_pe]; overrides --u-rms
-        --pct       percentile used for the colour limits (default: 99.5)
-        --per-frame rescale colours independently for every snapshot. The DEFAULT is
-                    the opposite: one fixed scale shared by all frames, which is what
-                    you want for a movie of a DECAYING run (an amplitude that halves
-                    must look halved, not get renormalised away)
+        --skindepth0  d0 = d_e in code units, for omega_pe t = t / d0 and the map axes (default: 1)
+        --b-guide     guide field [B0] for Omega_ce (default: 1)
+        --params      Simulation_params.txt to read the eddy time from (its "Eddy time" line, else its
+                      u_perturbed_rms line); default: the fields directory's parent, then the fields directory itself
+        --u-rms       turbulent u_rms [c], overriding Simulation_params.txt; t_eddy = 1 / (k_min u_rms), k_min = 2 pi / L_x
+        --t-eddy      outer-scale eddy turnover time [code time]; overrides --u-rms and Simulation_params.txt
+        --pct         percentile used for the colour limits (default: 99.5)
+        --per-frame   rescale colours independently for every snapshot. The DEFAULT is
+                      the opposite: one fixed scale shared by all frames, which is what
+                      you want for a movie of a DECAYING run (an amplitude that halves
+                      must look halved, not get renormalised away)
+        --linear      linear colour scale for |B_XY| and |E_XY| (default: log scale)
 
 2D/3D compatibility
 -------------------
@@ -47,6 +50,7 @@ from mpi4py import MPI
 from adios2 import Stream
 import argparse, os, glob
 import matplotlib.pyplot as plt
+from matplotlib.colors import LogNorm
 
 #! ============================================================
 #! Settings
@@ -55,7 +59,7 @@ TIME_KEY = "Time"
 N_TICKS  = 5          #! exactly this many equidistant ticks on BOTH axes of EVERY panel
 N_SAMPLE = 8          #! snapshots sampled when building the shared colour scale
 BLOCK_DE = 1.0        #! maps are block-averaged over BLOCK_DE x BLOCK_DE [d_e] before plotting (no aliasing)
-PARAMS_FILE = "Simulation_params.txt"   #! setup printout; u_rms is read from its "u_perturbed_rms [c] loaded" line
+PARAMS_FILE = "Simulation_params.txt"   #! setup printout; the eddy time is read from its "Eddy time" line
 
 #! ============================================================
 #! MPI setup
@@ -68,31 +72,37 @@ size = comm.Get_size()
 #! Args
 #! ============================================================
 parser = argparse.ArgumentParser()
-parser.add_argument("base",        type=str,   help="Directory with fields.NNNNNNNNN.bp files")
-parser.add_argument("outdir",      type=str,   help="Output directory for PNG plots")
-parser.add_argument("--Lx",        type=float, required=True, help="Box length along x in code units")
-parser.add_argument("--Ly",        type=float, required=True, help="Box length along y in code units")
-parser.add_argument("--Lz",        type=float, default=None,  help="Box length along z in code units (required for 3D runs)")
-parser.add_argument("--larmor0",   type=float, required=True, help="rho0 = m0 c^2 / (e B0) in code units, for Omega_ce = B_guide / rho0")
-parser.add_argument("--b-guide",   type=float, default=1.0,   dest="b_guide", help="Guide field [B0] for Omega_ce (default: 1)")
-parser.add_argument("--u-rms",     type=float, default=None,  dest="u_rms", help="Turbulent u_rms [c]; overrides Simulation_params.txt; t_eddy = 1 / (k_min u_rms), k_min = 2 pi / L_x")
-parser.add_argument("--params",    type=str,   default=None,  help="Simulation_params.txt to read u_rms from (default: fields dir parent, then fields dir)")
-parser.add_argument("--t-eddy",    type=float, default=None,  dest="t_eddy", help="Outer eddy turnover time [1/w_pe]; overrides --u-rms")
-parser.add_argument("--pct",       type=float, default=99.5,  help="Percentile for colour limits")
-parser.add_argument("--per-frame", action="store_true", dest="per_frame", help="Rescale colours per snapshot instead of using one fixed scale")
+parser.add_argument("base",         type=str,   help="Directory with fields.NNNNNNNNN.bp files")
+parser.add_argument("outdir",       type=str,   help="Output directory for PNG plots")
+parser.add_argument("--Lx",         type=float, required=True, help="Box length along x in code units")
+parser.add_argument("--Ly",         type=float, required=True, help="Box length along y in code units")
+parser.add_argument("--Lz",         type=float, default=None,  help="Box length along z in code units (required for 3D runs)")
+parser.add_argument("--larmor0",    type=float, required=True, help="rho0 = m0 c^2 / (e B0) in code units, for Omega_ce = B_guide / rho0")
+parser.add_argument("--mass-ratio", type=float, required=True, dest="mass_ratio", help="m_2/m_1: 1 = pair plasma, > 1 = electron-ion plasma")
+parser.add_argument("--skindepth0", type=float, default=1.0,   help="d0 = d_e in code units, for omega_pe t = t / d0 and the map axes (default: 1)")
+parser.add_argument("--b-guide",    type=float, default=1.0,   dest="b_guide", help="Guide field [B0] for Omega_ce (default: 1)")
+parser.add_argument("--u-rms",      type=float, default=None,  dest="u_rms", help="Turbulent u_rms [c]; overrides Simulation_params.txt; t_eddy = 1 / (k_min u_rms), k_min = 2 pi / L_x")
+parser.add_argument("--params",     type=str,   default=None,  help="Simulation_params.txt to read the eddy time from (default: fields dir parent, then fields dir)")
+parser.add_argument("--t-eddy",     type=float, default=None,  dest="t_eddy", help="Outer eddy turnover time [code time]; overrides --u-rms and Simulation_params.txt")
+parser.add_argument("--pct",        type=float, default=99.5,  help="Percentile for colour limits")
+parser.add_argument("--per-frame",  action="store_true", dest="per_frame", help="Rescale colours per snapshot instead of using one fixed scale")
+parser.add_argument("--linear",     action="store_true", help="Linear colour scale for the magnitude panels (default: log)")
 
-args      = parser.parse_args()
-base      = args.base
-outdir    = args.outdir
-Lx        = args.Lx
-Ly        = args.Ly
-Lz        = args.Lz
-t_eddy    = args.t_eddy
-larmor0   = args.larmor0
-b_guide   = args.b_guide
-u_rms     = args.u_rms
-pct       = args.pct
-per_frame = args.per_frame
+args       = parser.parse_args()
+base       = args.base
+outdir     = args.outdir
+Lx         = args.Lx
+Ly         = args.Ly
+Lz         = args.Lz
+t_eddy     = args.t_eddy
+larmor0    = args.larmor0
+mass_ratio = args.mass_ratio
+skindepth0 = args.skindepth0
+b_guide    = args.b_guide
+u_rms      = args.u_rms
+pct        = args.pct
+per_frame  = args.per_frame
+linear     = args.linear
 
 if Lx <= 0.0:
     parser.error("--Lx must be positive")
@@ -106,42 +116,80 @@ if t_eddy is not None and t_eddy <= 0.0:
     parser.error("--t-eddy must be positive")
 if larmor0 <= 0.0:
     parser.error("--larmor0 must be positive")
+if mass_ratio < 1.0:
+    parser.error("--mass-ratio must be >= 1 (species 1 = electrons is the lighter species)")
+if skindepth0 <= 0.0:
+    parser.error("--skindepth0 must be positive")
 if u_rms is not None and u_rms <= 0.0:
     parser.error("--u-rms must be positive")
 
-#! u_rms: --u-rms if given, otherwise the "loaded" value in Simulation_params.txt (fields directory's parent, then the fields directory)
-def read_loaded_u_rms(path):
-    #* value on the "u_perturbed_rms [c] loaded = ..." line; None if the file or the line is missing
+#! length unit of the maps (cold skin depths at the total density n0, as in the pgen):
+#!     electron-ion (mass ratio > 1):  d_i = sqrt(m_i/m_e) d0;   pair:  d_e = d0
+is_electron_ion = mass_ratio > 1.0
+length_unit     = skindepth0 * np.sqrt(mass_ratio) if is_electron_ion else skindepth0
+length_symbol   = "d_i" if is_electron_ion else "d_e"
+skin_depth_note = rf"$d_i = \sqrt{{m_i/m_e}}\,d_e = {np.sqrt(mass_ratio):.4g}\,d_e$" if is_electron_ion else None   #! one note per figure
+
+#! ============================================================
+#! Time title (cold frequencies of the plasma as a whole, total density n0, as in the pgen):
+#!     Omega_ce t = t |B_g| / rho0,   omega_pe t = t / d0,   Omega_ci = Omega_ce / mu,   omega_pi = omega_pe / sqrt(mu)
+#!     line 1: Omega_ce t, omega_pe t (+ Omega_ci t, omega_pi t for mu > 1);   line 2: t / tau_eddy
+#! ============================================================
+EDDY_LABELS  = ("Eddy time 1/(k_min u_perturbed_rms)",)
+U_RMS_LABELS = ("u_perturbed_rms [c] loaded", "u_perturbed_rms [c]")      #! older and current printouts
+
+def read_setup_value(path, labels):
+    #* first number after "=" on the line whose label (text before "=", stripped) is one of `labels`; None if absent
+    #* exact label match, so "u_perturbed_rms [c]" does not pick up "u_perturbed_rms [c] target" or "u_perturbed RMS (X, Y, Z) [c]"
     try:
         with open(path, "r") as params_file:
             for line in params_file:
-                if "u_perturbed_rms [c] loaded" in line and "=" in line:
-                    return float(line.split("=", 1)[1].split()[0])
+                if "=" not in line:
+                    continue
+                label, value = line.split("=", 1)
+                if label.strip() in labels:
+                    return float(value.split()[0])
     except (OSError, ValueError, IndexError):
         return None
     return None
 
-u_rms_source = "--u-rms"
-if u_rms is None:
+def find_eddy_time(params_paths, box_length_x):
+    #* (eddy_time, source): the pgen's own "Eddy time" line, else L_x / (2 pi u_rms) from its u_perturbed_rms line; (None, reason) if neither
+    for path in params_paths:
+        value = read_setup_value(path, EDDY_LABELS)
+        if value is not None and value > 0:
+            return value, path
+        value = read_setup_value(path, U_RMS_LABELS)
+        if value is not None and value > 0:
+            return box_length_x / (2.0 * np.pi * value), f"{path}: L_x / (2 pi u_rms), assumes kmin = 1 and L_x the shortest side"
+    return None, "not found in " + ", ".join(params_paths)
+
+#! outer eddy time tau_eddy = 1 / (k_min u_rms): --t-eddy, else --u-rms (k_min = 2 pi / L_x), else Simulation_params.txt
+#! (its "Eddy time" line, then its u_perturbed_rms line) in the fields directory's parent, then the fields directory
+eddy_source = "--t-eddy"
+if t_eddy is None and u_rms is not None:
+    t_eddy, eddy_source = Lx / (2.0 * np.pi * u_rms), "--u-rms"
+if t_eddy is None:
     if rank == 0:
         candidates = [args.params] if args.params else [os.path.join(os.path.dirname(os.path.normpath(base)), PARAMS_FILE), os.path.join(base, PARAMS_FILE)]
-        u_rms_source = "not found in " + ", ".join(candidates)
-        for path in candidates:
-            value = read_loaded_u_rms(path)
-            if value is not None and value > 0.0:
-                u_rms, u_rms_source = value, path
-                break
-    u_rms, u_rms_source = comm.bcast((u_rms, u_rms_source), root=0)
-
-#! outer-scale eddy turnover time: t_eddy = 1 / (k_min u_rms),  k_min = 2 pi / L_x
-if t_eddy is None and u_rms is not None:
-    t_eddy = Lx / (2.0 * np.pi * u_rms)
+        t_eddy, eddy_source = find_eddy_time(candidates, box_length_x=Lx)
+    t_eddy, eddy_source = comm.bcast((t_eddy, eddy_source), root=0)
 
 def time_label_text(t_code):
-    #! t c/L_x,  Omega_ce t = t B_guide / rho0,  omega_pe t = t (code time unit = 1/omega_pe, total density),  t / t_eddy
-    label = rf"$t$ = {t_code / Lx:.2f} $L_x/c$,      $\Omega_{{c,e}} t$ = {t_code * abs(b_guide) / larmor0:.1f},      $\omega_{{p,e}} t$ = {t_code:.1f}"
+    #! line 1: Omega_ce t, omega_pe t (+ Omega_ci t, omega_pi t for an electron-ion plasma); line 2: t / tau_eddy
+    omega_pe_t = t_code / skindepth0                                                      #! omega_pe t = t / d0
+    terms      = []
+    if b_guide != 0.0:
+        omega_ce_t = t_code * abs(b_guide) / larmor0                                      #! Omega_ce t = t |B_g| / rho0
+        terms.append(rf"$\Omega_{{c,e}} t$ = {omega_ce_t:.4g}")
+    terms.append(rf"$\omega_{{p,e}} t$ = {omega_pe_t:.5g}")
+    if mass_ratio > 1.0:
+        if b_guide != 0.0:
+            terms.append(rf"$\Omega_{{c,i}} t$ = {omega_ce_t / mass_ratio:.4g}")          #! Omega_ci = Omega_ce / mu
+        terms.append(rf"$\omega_{{p,i}} t$ = {omega_pe_t / np.sqrt(mass_ratio):.5g}")   #! omega_pi = omega_pe / sqrt(mu)
+    label = ",      ".join(terms)
     if t_eddy is not None:
-        label += rf",      $t/\tau_{{\rm eddy}}$ = {t_code / t_eddy:.2f}"
+        label += "\n" + rf"$t/\tau_{{\rm eddy}}$ = {t_code / t_eddy:.2f}  ($\tau_{{\rm eddy}}$ = {t_eddy:.4g});    " + skin_depth_note
     return label
 
 if rank == 0:
@@ -152,18 +200,21 @@ comm.Barrier()
 #! Panel definition
 #!   label -> (kind, cmap, group)
 #!   kind  = "div" : diverging, symmetric limits about 0 (signed components)
-#!   kind  = "seq" : sequential, limits [0, vmax]        (magnitudes)
+#!   kind  = "seq" : sequential, limits [0, vmax]        (magnitudes with --linear)
+#!   kind  = "log" : logarithmic, limits [p(100 - pct), p(pct)] of the positive values (magnitudes, default)
 #!   group : panels sharing a group share one colour scale
 #! ============================================================
+MAG_KIND = "seq" if linear else "log"          #! colour scale of the magnitude panels
+
 PANELS = [
     (r"$B_x$",        "div", "seismic", "B_inplane"),
     (r"$B_y$",        "div", "seismic", "B_inplane"),
     (r"$B_z$",        "seq", "plasma",  "B_z"),
-    (r"$|B_{XY}|$",   "seq", "inferno", "B_mag"),
+    (r"$|B_{XY}|$",   MAG_KIND, "inferno", "B_mag"),
     (r"$E_x$",        "div", "seismic", "E_inplane"),
     (r"$E_y$",        "div", "seismic", "E_inplane"),
     (r"$E_z$",        "div", "seismic", "E_z"),
-    (r"$|E_{XY}|$",   "seq", "inferno", "E_mag"),
+    (r"$|E_{XY}|$",   MAG_KIND, "inferno", "E_mag"),
 ]
 
 PANEL_UNITS = {
@@ -249,18 +300,19 @@ if (not is_3d) and Lz is not None:
 if rank == 0:
     print(f"Found {len(files)} files", flush=True)
     print(f"    Dimensionality      = {'3D' if is_3d else '2D'}", flush=True)
-    print(f"    Box length L_x [d_e] = {Lx}", flush=True)
-    print(f"    Box length L_y [d_e] = {Ly}", flush=True)
+    print(f"    Box length L_x       = {Lx:g} code units = {Lx / length_unit:.4g} {length_symbol}", flush=True)
+    print(f"    Box length L_y       = {Ly:g} code units = {Ly / length_unit:.4g} {length_symbol}", flush=True)
     if is_3d:
-        print(f"    Box length L_z [d_e] = {Lz}", flush=True)
+        print(f"    Box length L_z       = {Lz:g} code units = {Lz / length_unit:.4g} {length_symbol}", flush=True)
         print(f"    Cut plane           = z = {0.5 * Lz:g} (k = {Nz_global // 2} of {Nz_global})", flush=True)
-    print(f"    rho0, B_guide        = {larmor0:g}, {b_guide:g}", flush=True)
-    print(f"    u_rms [c]            = {u_rms:.6g}  ({u_rms_source})" if u_rms is not None else f"    u_rms [c]            = none  ({u_rms_source})", flush=True)
+    print(f"    rho0, d0, B_guide    = {larmor0:g}, {skindepth0:g}, {b_guide:g}", flush=True)
+    print(f"    Mass ratio          = {mass_ratio:g}  ({'pair' if mass_ratio == 1.0 else 'electron-ion'} plasma; maps in {length_symbol} = {length_unit:g} code units)", flush=True)
     if t_eddy is not None:
-        print(f"    Eddy turnover [1/w_pe] = {t_eddy:.6g}", flush=True)
+        print(f"    Eddy turnover       = {t_eddy:.6g}  ({eddy_source})", flush=True)
     else:
-        print("    Eddy turnover        = not given (pass --u-rms or --t-eddy)", flush=True)
+        print(f"    Eddy turnover       = none  ({eddy_source}; pass --t-eddy or --u-rms)", flush=True)
     print(f"    Colour scale        = {'per frame' if per_frame else 'fixed across all frames'}", flush=True)
+    print(f"    Magnitude panels    = {'linear' if linear else 'log'} colour scale", flush=True)
     print(" ", flush=True)
 
 files_local = files[rank::size]
@@ -291,7 +343,7 @@ def read_plane(stream, name, Nx, Ny, Nz, k, missing):
 
 def block_size(Nx, Ny):
     #! divisor of gcd(Nx, Ny) closest to BLOCK_DE in cells, so the blocks tile the plane exactly
-    target   = BLOCK_DE * Nx / Lx
+    target   = BLOCK_DE * skindepth0 * Nx / Lx               #! BLOCK_DE d_e in cells, d_e = skindepth0
     common   = int(np.gcd(int(Nx), int(Ny)))
     divisors = [d for d in range(1, common + 1) if common % d == 0]
     return min(divisors, key=lambda d: abs(d - target))
@@ -355,8 +407,14 @@ def load_panels(fname):
     return panels, t_code, x, y, missing
 
 def panel_extremum(data, kind):
+    #! div: p_pct of |data|;   seq: p_pct of data;   log: (p_(100 - pct), p_pct) of the POSITIVE values
     if data is None:
         return None
+    if kind == "log":
+        positive = data[np.isfinite(data) & (data > 0.0)]
+        if positive.size == 0:
+            return None
+        return (float(np.percentile(positive, 100.0 - pct)), float(np.percentile(positive, pct)))
     v = np.percentile(np.abs(data), pct) if kind == "div" else np.percentile(data, pct)
     return float(v)
 
@@ -364,6 +422,15 @@ def limits_from_extrema(acc):
     limits = {}
     for group, kind in GROUP_KIND.items():
         v = acc[group]
+        if kind == "log":
+            #* (low, high) with 0 < low < high; fall back to three decades below high
+            low, high = v if v is not None else (np.nan, np.nan)
+            if not (np.isfinite(high) and high > 0.0):
+                high = 1.0
+            if not (np.isfinite(low) and 0.0 < low < high):
+                low = 1.0e-3 * high
+            limits[group] = (low, high)
+            continue
         if v is None or not np.isfinite(v) or v <= 0.0:
             v = 1.0
         limits[group] = (-v, v) if kind == "div" else (0.0, v)
@@ -374,7 +441,10 @@ def accumulate(acc, panels):
         v = panel_extremum(panels[label], kind)
         if v is None:
             continue
-        acc[group] = v if acc[group] is None else max(acc[group], v)
+        if kind == "log":
+            acc[group] = v if acc[group] is None else (min(acc[group][0], v[0]), max(acc[group][1], v[1]))   #! widest range over frames
+        else:
+            acc[group] = v if acc[group] is None else max(acc[group], v)
     return acc
 
 def scan_limits(all_files):
@@ -431,8 +501,8 @@ comm.Barrier()
 #! ============================================================
 #! Loop over assigned files
 #! ============================================================
-x_lo, x_hi = 0.0, Lx
-y_lo, y_hi = 0.0, Ly
+x_lo, x_hi = 0.0, Lx / length_unit                      #! map extent in d_i (electron-ion) or d_e (pair)
+y_lo, y_hi = 0.0, Ly / length_unit
 
 for fname in files_local:
 
@@ -452,12 +522,12 @@ for fname in files_local:
     limits = fixed_limits if fixed_limits is not None else frame_limits(panels)
 
     #! ========================================================
-    #! Time labels. t_code is t w_p; t c/L_x is the light crossing count.
+    #! Time labels: the snapshot's own code time, in plasma and cyclotron periods and eddy times
     #! ========================================================
     if not np.isnan(t_code):
         time_label = time_label_text(t_code)
         if is_3d:
-            time_label += f"   |   $z = {0.5 * Lz:g}\\,d_e$"
+            time_label += f"   |   $z = {0.5 * Lz / length_unit:.4g}\\,{length_symbol}$"
     else:
         time_label = f"step {step_idx:09d}   (time not found -- check TIME_KEY)"
 
@@ -472,8 +542,8 @@ for fname in files_local:
 
         ax.set_title(label)
         ax.tick_params(axis="both", which="major", labelsize=10, length=6)
-        ax.set_xlabel(r"$x\ [d_e]$")
-        ax.set_ylabel(r"$y\ [d_e]$")
+        ax.set_xlabel(rf"$x\ [{length_symbol}]$")
+        ax.set_ylabel(rf"$y\ [{length_symbol}]$")
         ax.set_xlim(x_lo, x_hi)
         ax.set_ylim(y_lo, y_hi)
         ax.set_aspect("equal")
@@ -488,14 +558,21 @@ for fname in files_local:
 
         vmin, vmax = limits[group]
 
-        im = ax.imshow(data, origin="lower", aspect="equal",
-                       extent=[x_lo, x_hi, y_lo, y_hi], cmap=cmap, vmin=vmin, vmax=vmax)
+        if kind == "log":
+            #! log colour scale; any value <= 0 (a null of the block-averaged magnitude) is drawn in the lowest colour
+            cmap_obj = plt.get_cmap(cmap).copy()
+            cmap_obj.set_bad(cmap_obj(0.0))
+            im = ax.imshow(np.ma.masked_less_equal(data, 0.0), origin="lower", aspect="equal",
+                           extent=[x_lo, x_hi, y_lo, y_hi], cmap=cmap_obj, norm=LogNorm(vmin=vmin, vmax=vmax))
+        else:
+            im = ax.imshow(data, origin="lower", aspect="equal",
+                           extent=[x_lo, x_hi, y_lo, y_hi], cmap=cmap, vmin=vmin, vmax=vmax)
 
         cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
         if PANEL_UNITS[label]:
             cbar.set_label(PANEL_UNITS[label])
 
-    fig.suptitle(time_label, fontsize=16, y=1.00)
+    fig.suptitle(time_label, fontsize=14, y=1.00)
     fig.tight_layout()
 
     outfile = f"{outdir}/fields_2D_{step_idx:09d}.png"
