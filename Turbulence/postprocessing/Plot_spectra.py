@@ -49,8 +49,8 @@ from matplotlib.colors import Normalize
 #! Axis limits; None -> auto on that side. The Y limits are shared by every species.
 #! Y is a RATIO to the initial peak, not a count, so 1.0 is the t = 0 peak.
 Y_MIN, Y_MAX           = 1e-4, 2.0
-XLIGHT_MIN, XLIGHT_MAX = 1e-4, 2e1         #! electrons and positrons
-XION_MIN, XION_MAX     = 1e-5, 1e-1        #! ions
+XLIGHT_MIN, XLIGHT_MAX = 1e-3, 5e1         #! electrons and positrons
+XION_MIN, XION_MAX     = 1e-4, 5e0         #! ions
 
 TIME_KEY   = "Time"
 BIN_VARS   = ["sEbn", "ebins", "e_bins", "bins", "energy", "gamma"]        #! first match wins
