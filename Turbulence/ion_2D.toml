@@ -6,16 +6,16 @@
 ###! c = 1, so a code time unit equals a light-crossing of 1 d0
 
 [simulation]
-	name    = "/scratch/project_465003132/DT_ion_2D/DT"
+	name    = "/scratch/project_465003132/DT_ion_2D/sigma_0.5_plasma_beta_2.0/rms_1.0_k8/DT"
 	engine  = "srpic"
-	runtime = 2000.0
+	runtime = 2800.2
 
 	[simulation.domain]
 		decomposition = [-1, -1]
 
 
 [grid]
-	resolution = [4000, 4000] 
+	resolution = [7500, 7500]
 	extent     = [[0.0, 500.0], [0.0, 500.0]]
 
 	[grid.metric]
@@ -28,18 +28,18 @@
 
 [scales]
 	skindepth0 = 1.0                      ###* electron skin depth
-	larmor0    = 1.0                      ###* electron Larmor raius; sigma0 = (skindepth0/larmor0)^2
+	larmor0    = 1.41421356               ###* electron Larmor raius; sigma0 = (skindepth0/larmor0)^2
 
 
 [algorithms]
 	current_filters = 4
 
 	[algorithms.timestep]
-		CFL = 0.5
+		CFL = 0.75
 
 
 [particles]
-	ppc0 = 128.0
+	ppc0 = 100.0
 
 	[[particles.species]]                 ###* species 1 = electrons (MUST be the lighter one)
 		label    = "e-"
@@ -55,27 +55,36 @@
 
 
 [setup]
-    ###? Plasma
-	bguide            = 1.0               ###* Mean/guide magnetic field (ALWAYS along Z)
-	temperature       = 1.0               ###* FIDUCIAL electron temperature kT/(m_fid c^2)
+	###? Plasma
+	B_guide           = 1.0               ###* Guide field along Z [B0]
+	temperature       = 0.5               ###* Species-1 kT_1/(m0 c^2)
+	temperature_ratio = 1.0               ###* T_2/T_1; 1.0 = equal temperatures
 
 	###? Turbulent perturbation
-	turb_amp          = 1.0               ###* RMS |dB| / B_norm  (0.0 => laminar, all turb params ignored)
-	turb_seed         = 12345
-    turb_rand_amp     = true              ###* Multiplies each mode’s power-law amplitude by a standard normal draw
-	kmin              = 1                 ###* Minimum "k" of the perturbations
-	kmax              = 8                 ###* Maximum "k" of the perturbations
-	turb_kplane       = 0                 ###* 2D: MUST be 0
-	turb_a_axis       = 2                 ###* Vector potential, A = A_3 e_3, along Z
-	spectral_index    = 1.6667            ###* p in E(k) ~ k^-p
-
+	B_perturbed_rms   = 1.0               ###* RMS |B_perturbed| [B0]
+	B_seed            = 12345             ###* Phases of B_perturbed
+	v_seed            = 225921            ###* Phases of u_perturbed; MUST differ from B_seed
+	perturb_velocity  = true              ###* false => u_perturbed = 0 everywhere
+	turb_rand_amp     = false             ###* Gaussian random mode amplitudes
+	kmin              = 1                 ###* Minimum mode number, k = 2 pi n / L
+	kmax              = 8                 ###* Maximum mode number
+	turb_kplane       = 0                 ###* 2D: MUST be 0 (default 0 in 2D, -1 in 3D)
+	turb_a_axis       = 2                 ###* Vector potential along Z => B_perturbed in X-Y
+	spectral_slope    = 0                 ###* p in E(k) ~ k^-p; 0 = flat, -5/3 = Kolmogorov
+	u_total_cap       = 0.7               ###* Cap on each species' total speed [c], in (0, 0.99)
+    
 
 [output]
 	format = "BPFile"
 
 	[output.fields]
-		quantities      = ["N", "B", "E", "J"]
-		interval        = 500                 ###* ~25 snapshots over the run
+        quantities      = ["N", "B", "E", "J", "V_2", "Tij_1", "Tij_2"]
+		interval_time   = 50.0
+		downsampling    = 2
+
+        [output.fields.smoothing]
+			method = "spline"
+			order  = 2        # quadratic shape (about 3 cells), covers the stride of 2
 
 	[output.particles]
 		enable          = false
@@ -86,18 +95,18 @@
 		e_max           = 1e6
 		log_bins        = true
 		num_energy_bins = 1200
-		interval        = 500
+		interval_time   = 100.0
 
-	[output.stats]
-		quantities      = ["B^2", "E^2", "ExB", "J.E", "Rho", "T00"]
-		interval        = 100
+    [output.stats]
+	    quantities      = ["B^2", "E^2", "ExB", "J.E", "Rho", "T00", "Rho_1", "T00_1", "Rho_2", "T00_2"]
+		interval        = 500
 
 
 [diagnostics]
-	interval  = 2000
+	interval  = 10000
 	log_level = "WARNING"
 
 
 [checkpoint]
-	interval = 5000
+	interval = 10000
 	keep     = 1
