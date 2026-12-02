@@ -302,7 +302,7 @@ class RunSetup:
     def time_label(self, t_code, step_index):
         """
         Figure title:  line 1: Omega_ce t = t |B_g| / rho0,  omega_pe t = t / d0  (+ Omega_ci t = Omega_ce t / mu,  omega_pi t = omega_pe t / sqrt(mu));
-                       line 2: t / tau_eddy and the d_i note.
+                       line 2: t / tau_eddy, t c / L_x (light-crossing time L_x/c) and the d_i note.
         """
         if np.isnan(t_code):
             return f"step {step_index:09d}   (time not found -- check TIME_KEY)"
@@ -320,6 +320,7 @@ class RunSetup:
         second_line = []
         if self.t_eddy is not None:
             second_line.append(rf"$t/\tau_{{\rm eddy}}$ = {t_code / self.t_eddy:.2f}  ($\tau_{{\rm eddy}}$ = {self.t_eddy:.4g})")
+        second_line.append(rf"$t\,c/L_x$ = {t_code / self.Lx:.2f}  ($L_x/c$ = {self.Lx:.4g})")          #! light-crossing time of the box, c = 1
         if self.skin_depth_note is not None:
             second_line.append(self.skin_depth_note)
         if second_line:
