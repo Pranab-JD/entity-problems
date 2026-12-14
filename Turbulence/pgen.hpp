@@ -872,9 +872,9 @@ namespace user
     {
         static constexpr auto D { M::Dim };
 
-        static constexpr auto engines { ::traits::pgen::compatible_with<SimEngine::SRPIC> {} };
-        static constexpr auto metrics { ::traits::pgen::compatible_with<Metric::Minkowski> {} };
-        static constexpr auto dimensions { ::traits::pgen::compatible_with<Dim::_2D, Dim::_3D> {} };
+        static constexpr auto engines = ::traits::pgen::compatible_with<SimEngine::SRPIC> {};
+        static constexpr auto metrics = ::traits::pgen::compatible_with<Metric::Minkowski> {};
+        static constexpr auto dimensions = ::traits::pgen::compatible_with<Dim::_2D, Dim::_3D> {};
 
         const SimulationParams& params;
         Metadomain<S, M>&       metadomain;
@@ -2399,6 +2399,9 @@ namespace user
 
                 Kokkos::parallel_for("LoadChargeDensity", sp.rangeActiveParticles(), Lambda(prtlidx_t p)
                 {
+                    // nvcc: an extended lambda must not first-capture a variable inside an if constexpr branch
+                    (void)i3; (void)dx3; (void)ni3; (void)per3min; (void)per3max;
+
                     if (tag(p) == ParticleTag::dead) { return; }
 
                     //* code coords -> physical coords
