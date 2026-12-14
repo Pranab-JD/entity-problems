@@ -34,6 +34,7 @@
 #include <sstream>
 #include <iomanip>
 #include <typeinfo>
+#include <utility>
 #include <algorithm>
 
 //! =============================================================================
@@ -1246,7 +1247,7 @@ namespace user
         }
 
         //? Densities in units of n0 (= ppc0 / V0, the TOTAL fiducial density). InitPrtls injects n_tot = 1 split evenly: n_s = 1/2.
-        //? Pressures and enthalpy densities use n_s; species sigma, skin depth and Debye length (print_setup) use n_tot.
+        //? Pressures and enthalpy densities use n_s; species sigma, skin depth and Debye length (print_setup) use the density per species n_s.
         static constexpr real_t N_TOTAL  = static_cast<real_t>(1.0);
         static constexpr real_t N_PER_SP = static_cast<real_t>(0.5);
 
@@ -1336,6 +1337,28 @@ namespace user
             return -1;
         }
 
+        //? Text of a stored parameter of a common type; any other type (e.g. an enum) is shown by its type name
+        static auto stored_value_text(const std::any& value) -> std::string
+        {
+            std::ostringstream text;
+            if      (value.type() == typeid(std::string))        { text << std::any_cast<std::string>(value); }
+            else if (value.type() == typeid(const char*))        { text << std::any_cast<const char*>(value); }
+            else if (value.type() == typeid(bool))               { text << (std::any_cast<bool>(value) ? "true" : "false"); }
+            else if (value.type() == typeid(float))              { text << std::any_cast<float>(value); }
+            else if (value.type() == typeid(double))             { text << std::any_cast<double>(value); }
+            else if (value.type() == typeid(unsigned char))      { text << static_cast<unsigned int>(std::any_cast<unsigned char>(value)); }
+            else if (value.type() == typeid(unsigned short))     { text << std::any_cast<unsigned short>(value); }
+            else if (value.type() == typeid(unsigned int))       { text << std::any_cast<unsigned int>(value); }
+            else if (value.type() == typeid(unsigned long))      { text << std::any_cast<unsigned long>(value); }
+            else if (value.type() == typeid(unsigned long long)) { text << std::any_cast<unsigned long long>(value); }
+            else if (value.type() == typeid(short))              { text << std::any_cast<short>(value); }
+            else if (value.type() == typeid(int))                { text << std::any_cast<int>(value); }
+            else if (value.type() == typeid(long))               { text << std::any_cast<long>(value); }
+            else if (value.type() == typeid(long long))          { text << std::any_cast<long long>(value); }
+            else                                                 { text << "(stored as type " << value.type().name() << ")"; }
+            return text.str();
+        }
+
         static auto species_mass(Metadomain<S, M>& m, std::size_t idx) -> real_t
         {
             const auto& species = m.species_params();
@@ -1388,7 +1411,7 @@ namespace user
             init_flds             { make_init(*this) } { print_setup(); }
 
         //? Startup diagnostics. Lengths, times and fields in code units; c = 1.
-        //? Species sigma, skin depth and Debye length use the TOTAL density n_tot = n_1 + n_2.
+        //? Species sigma, skin depth and Debye length use the density per species n_s = n_tot / 2.
         void print_setup()
         {
             int mpi_rank = 0;
@@ -1412,6 +1435,19 @@ namespace user
             const long long deposit_order     = read_stored_integer(params, "algorithms.deposit.order");   //* = SHAPE_ORDER (build option)
             auto integer_text = [](long long value) -> std::string { return (value >= 0) ? std::to_string(value) : std::string("n/a (key or type not found)"); };
 
+            //* particles per cell: n0 = ppc0 / V0 counts BOTH species; InjectNonUniform with N_TOTAL gives each species ppc0 N_PER_SP
+            const real_t ppc0 = read_stored_real(params, "particles.ppc0");
+
+            //* every algorithms.deposit.* setting Entity stored (scheme, order, ...), whatever its key names and types: it says what the shape order means
+            std::vector<std::pair<std::string, std::string>> deposit_settings;
+            const std::string deposit_prefix = "algorithms.deposit.";
+            for (const auto& entry : params.allVars())
+            {
+                if (entry.first.rfind(deposit_prefix, 0) != 0) { continue; }
+                deposit_settings.emplace_back(entry.first.substr(deposit_prefix.size()), stored_value_text(entry.second));
+            }
+            std::sort(deposit_settings.begin(), deposit_settings.end());
+
             const double g1 = gamma_mean(theta_1);   //* <gamma> of electrons, rest frame
             const double g2 = gamma_mean(theta_2);   //* <gamma> of positrons / ions, rest frame
 
@@ -1420,43 +1456,42 @@ namespace user
             const real_t B_ref = (B_rms > ZERO) ? B_rms : ONE;
 
             //! ---- magnetisation:  sigma = sigma0 B^2 / inertia ------------------------------------
-            //!   species:  inertia = n_tot m_s (cold),  n_tot h_s (hot),  h_s = m_s <g_s> + T_s
-            //!   plasma:   inertia = sum_s n_s m_s (cold),  w = sum_s n_s h_s (hot)   =>   1/sigma_plasma = sum_s (n_s/n_tot) / sigma_s
+            //!   species:  inertia = n_s m_s (cold),  n_s h_s (hot),  h_s = m_s <g_s> + T_s   (density per species n_s)
+            //!   plasma:   inertia = sum_s n_s m_s (cold),  w = sum_s n_s h_s (hot)   =>   1/sigma_plasma = sum_s 1 / sigma_s
             //!   The pressure T_s adds 2.9% to the inertia at theta = 0.03, more at higher theta.
             const real_t w_enth = enthalpy(sp1_mass, temperature_1, sp2_mass, temperature_2);
             auto magnetisation  = [&](real_t B, real_t inertia) -> real_t { return sigma0 * B * B / inertia; };
 
-            const real_t sigma_1_cold       = magnetisation(B_ref, N_TOTAL * sp1_mass);
-            const real_t sigma_2_cold       = magnetisation(B_ref, N_TOTAL * sp2_mass);
+            const real_t sigma_1_cold       = magnetisation(B_ref, N_PER_SP * sp1_mass);
+            const real_t sigma_2_cold       = magnetisation(B_ref, N_PER_SP * sp2_mass);
             const real_t sigma_cold         = magnetisation(B_ref, N_PER_SP * (sp1_mass + sp2_mass));
-            const real_t sigma_1_hot        = magnetisation(B_ref, N_TOTAL * enthalpy_per_particle_1);
-            const real_t sigma_2_hot        = magnetisation(B_ref, N_TOTAL * enthalpy_per_particle_2);
+            const real_t sigma_1_hot        = magnetisation(B_ref, N_PER_SP * enthalpy_per_particle_1);
+            const real_t sigma_2_hot        = magnetisation(B_ref, N_PER_SP * enthalpy_per_particle_2);
             const real_t sigma_hot          = magnetisation(B_ref, w_enth);
-            const real_t sigma_1_cold_guide = magnetisation(B_guide, N_TOTAL * sp1_mass);
-            const real_t sigma_2_cold_guide = magnetisation(B_guide, N_TOTAL * sp2_mass);
+            const real_t sigma_1_cold_guide = magnetisation(B_guide, N_PER_SP * sp1_mass);
+            const real_t sigma_2_cold_guide = magnetisation(B_guide, N_PER_SP * sp2_mass);
             const real_t sigma_cold_guide   = magnetisation(B_guide, N_PER_SP * (sp1_mass + sp2_mass));
-            const real_t sigma_1_hot_guide  = magnetisation(B_guide, N_TOTAL * enthalpy_per_particle_1);
-            const real_t sigma_2_hot_guide  = magnetisation(B_guide, N_TOTAL * enthalpy_per_particle_2);
+            const real_t sigma_1_hot_guide  = magnetisation(B_guide, N_PER_SP * enthalpy_per_particle_1);
+            const real_t sigma_2_hot_guide  = magnetisation(B_guide, N_PER_SP * enthalpy_per_particle_2);
             const real_t sigma_hot_guide    = magnetisation(B_guide, w_enth);
             const real_t vA_hot             = (real_t)std::sqrt((double)sigma_hot / (1.0 + (double)sigma_hot));   //* vA/c = sqrt(sigma_h / (1 + sigma_h))
 
             //! ---- kinetic scales --------------------------------------------------------------------
-            //!   d_s        = d0 sqrt(m_s / n_tot)        (cold)
-            //!   d_s        = d0 sqrt(m_s <g_s> / n_tot)  (hot, relativistic inertia)
-            //!   lambda_D,s = d0 sqrt(T_s / n_tot)        (no inertia factor; no cold value)
-            //!   plasma:    1/x^2 = sum_s (n_s/n_tot) / x_s^2   (NOT sum_s 1/x_s^2, which double-counts)
-            const double density_fraction = (double)N_PER_SP / (double)N_TOTAL;   //* n_s / n_tot, equal for both species
-            auto plasma_scale = [&](real_t scale_1, real_t scale_2) -> real_t { return (real_t)(1.0 / std::sqrt(density_fraction / SQR((double)scale_1) + density_fraction / SQR((double)scale_2))); };
+            //!   d_s        = d0 sqrt(m_s / n_s)          (cold; density per species n_s)
+            //!   d_s        = d0 sqrt(m_s <g_s> / n_s)    (hot, relativistic inertia)
+            //!   lambda_D,s = d0 sqrt(T_s / n_s)          (no inertia factor; no cold value)
+            //!   plasma:    1/x^2 = sum_s 1/x_s^2         (collective: omega_p^2 = sum_s omega_p,s^2,  1/lambda_D^2 = sum_s 1/lambda_D,s^2)
+            auto plasma_scale = [&](real_t scale_1, real_t scale_2) -> real_t { return (real_t)(1.0 / std::sqrt(1.0 / SQR((double)scale_1) + 1.0 / SQR((double)scale_2))); };
 
-            const real_t skin_depth_1_cold      = skindepth0 * (real_t)std::sqrt((double)sp1_mass / (double)N_TOTAL);
-            const real_t skin_depth_2_cold      = skindepth0 * (real_t)std::sqrt((double)sp2_mass / (double)N_TOTAL);
+            const real_t skin_depth_1_cold      = skindepth0 * (real_t)std::sqrt((double)sp1_mass / (double)N_PER_SP);
+            const real_t skin_depth_2_cold      = skindepth0 * (real_t)std::sqrt((double)sp2_mass / (double)N_PER_SP);
             const real_t skin_depth_plasma_cold = plasma_scale(skin_depth_1_cold, skin_depth_2_cold);
-            const real_t skin_depth_1_hot       = skindepth0 * (real_t)std::sqrt(g1 * (double)sp1_mass / (double)N_TOTAL);
-            const real_t skin_depth_2_hot       = skindepth0 * (real_t)std::sqrt(g2 * (double)sp2_mass / (double)N_TOTAL);
+            const real_t skin_depth_1_hot       = skindepth0 * (real_t)std::sqrt(g1 * (double)sp1_mass / (double)N_PER_SP);
+            const real_t skin_depth_2_hot       = skindepth0 * (real_t)std::sqrt(g2 * (double)sp2_mass / (double)N_PER_SP);
             const real_t skin_depth_plasma_hot  = plasma_scale(skin_depth_1_hot, skin_depth_2_hot);
 
-            const real_t debye_length_1         = skindepth0 * (real_t)std::sqrt((double)temperature_1 / (double)N_TOTAL);
-            const real_t debye_length_2         = skindepth0 * (real_t)std::sqrt((double)temperature_2 / (double)N_TOTAL);
+            const real_t debye_length_1         = skindepth0 * (real_t)std::sqrt((double)temperature_1 / (double)N_PER_SP);
+            const real_t debye_length_2         = skindepth0 * (real_t)std::sqrt((double)temperature_2 / (double)N_PER_SP);
             const real_t debye_length_plasma    = plasma_scale(debye_length_1, debye_length_2);   //* the grid criterion uses this (the finite-grid instability aliases the TOTAL charge)
 
             //! thermal gyroradius with the thermal FOUR-velocity sqrt(<g>^2 - 1): rho_s = rho0 m_s sqrt(<g>^2 - 1) / |B|
@@ -1470,8 +1505,10 @@ namespace user
             const double drift_over_thermal_1    = (thermal_speed_1 > 0.0) ? (double)peak_u_drift_1 / thermal_speed_1 : 0.0;
             const double drift_over_thermal_2    = (thermal_speed_2 > 0.0) ? (double)peak_u_drift_2 / thermal_speed_2 : 0.0;
 
-            //* confinement: gyroradius of a species-s particle holding the whole magnetic energy per particle, gamma_s = 1 + sigma_s,hot
-            //* (pair: 1 + sigma_hot, the usual gamma ~ sigma ceiling; ion-electron: electrons up to gamma ~ sigma_e ~ mu sigma). Must stay well inside the box.
+            //* confinement: gyroradius at gamma_s = 1 + sigma_s,hot, sigma_s,hot = sigma0 B^2 / (n_s h_s) at the density per species n_s.
+            //* Upper bound "all field energy to species s": U_B / n_s = (sigma_s,hot / 2) h_s per particle, so 1 + sigma_s,hot is the gamma ~ sigma
+            //* ceiling with the species magnetisation (pair: sigma_s,hot = 2 sigma_hot; ion-electron: electrons up to gamma ~ sigma_e ~ mu sigma).
+            //* Must stay well inside the box.
             auto confinement_radius = [&](real_t sigma_species_hot, real_t mass) -> real_t
             {
                 const double gamma_ceiling = 1.0 + (double)sigma_species_hot;
@@ -1497,7 +1534,7 @@ namespace user
             const real_t k_outer = (real_t)(2.0 * std::acos(-1.0)) / l_outer;
             const real_t t_eddy  = (u_eddy > ZERO) ? ONE / (k_outer * u_eddy) : ZERO;
 
-            //* omega_p,s t = t c / d_s with the species skin depth at n_tot (hot or cold inertia)
+            //* omega_p,s t = t c / d_s with the species skin depth at the density per species n_s (hot or cold inertia)
             const real_t runtime    = params.template get<simtime_t>("simulation.runtime");
             const real_t t_wp1_hot  = runtime / skin_depth_1_hot;
             const real_t t_wp2_hot  = runtime / skin_depth_2_hot;
@@ -1946,8 +1983,13 @@ namespace user
             oss << kv1("Grid size dx") << dx << "\n"
                 << kv1("Time step dt") << dt << "\n"
                 << kv1("Current filter passes") << integer_text(current_filters) << "\n"
-                << kv1("Deposit shape order") << integer_text(deposit_order) << "\n"
-                << kv1("d0 = skindepth0, rho0 = larmor0") << skindepth0 << ", " << larmor0 << "\n"
+                << kv1("Deposit shape order") << integer_text(deposit_order) << "  (its meaning depends on the deposit scheme below)\n"
+                << "\tDeposit settings (algorithms.deposit.*, as stored by Entity)\n";
+            if (deposit_settings.empty()) { oss << kv2("(none found)") << "-\n"; }
+            for (const auto& setting : deposit_settings) { oss << kv2(setting.first) << setting.second << "\n"; }
+            oss << kv1("d0 = skindepth0, rho0 = larmor0") << skindepth0 << ", " << larmor0 << "\n"
+                << kv1("Particles per cell ppc0") << ppc0 << "  (" << ppc0 * N_PER_SP << " per species)\n"
+                << kv1("Density per species n_s [n0]") << N_PER_SP << "  (n0 = ppc0 / V0 counts both species: n_tot = " << N_TOTAL << ")\n"
                 << kv1("Runtime [omega_p,e t]") << t_wp1_hot << "  (hot; cold = " << t_wp1_cold << ")\n"
                 << kv1("Runtime [omega_p," + sp2_tag + " t]") << t_wp2_hot << "  (hot; cold = " << t_wp2_cold << ")\n"
                 << kv1("Runtime [L/c]") << t_cross << "\n"

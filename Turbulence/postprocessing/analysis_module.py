@@ -23,6 +23,8 @@ Entity output names (src/output/fields.h, checked at commit 2004df3):
 
 Units (c = 1, lengths in code units, d0 = skindepth0, rho0 = larmor0):
     sigma0 = (d0 / rho0)^2,   AMP = d0^2 / rho0  (J = AMP curl B in units of n0 e c),   beta = 2 p / (sigma0 B^2)
+    d0 is defined with the TOTAL density n0 (both species); each species has n_s = n0/2 (--species-density):
+    d_s = d0 sqrt(m_s / (m_e n_s)),   omega_p,s t = t sqrt(n_s m_e / m_s) / d0   (density per species)
 """
 
 import os
@@ -60,7 +62,8 @@ def add_common_arguments(parser):
     parser.add_argument("--Lz",         type=float, default=None,  help="Box length along z in code units (required for 3D runs)")
     parser.add_argument("--larmor0",    type=float, required=True, help="rho0 = m0 c^2 / (e B0) in code units")
     parser.add_argument("--mass-ratio", type=float, required=True, dest="mass_ratio", help="m_2/m_1: 1 = pair plasma, > 1 = electron-ion plasma")
-    parser.add_argument("--skindepth0", type=float, default=1.0,   help="d0 = d_e in code units (default: 1)")
+    parser.add_argument("--skindepth0", type=float, default=1.0,   help="d0 in code units, defined with the total density n0 (default: 1)")
+    parser.add_argument("--species-density", type=float, default=0.5, dest="species_density", help="density per species n_s [n0] (n0 counts both species; default 0.5): d_s = d0 sqrt(m_s / (m_e n_s))")
     parser.add_argument("--b-guide",    type=float, default=1.0,   dest="b_guide", help="Guide field [B0] (default: 1)")
     parser.add_argument("--u-rms",      type=float, default=None,  dest="u_rms", help="Turbulent u_rms [c]; t_eddy = L_x / (2 pi u_rms)")
     parser.add_argument("--params",     type=str,   default=None,  help="Simulation_params.txt (default: fields dir parent, then fields dir)")
@@ -70,7 +73,7 @@ def add_common_arguments(parser):
 
 def check_common_arguments(parser, args):
     #* reject non-physical values before any file is opened
-    for name, value in (("--Lx", args.Lx), ("--Ly", args.Ly), ("--larmor0", args.larmor0), ("--skindepth0", args.skindepth0)):
+    for name, value in (("--Lx", args.Lx), ("--Ly", args.Ly), ("--larmor0", args.larmor0), ("--skindepth0", args.skindepth0), ("--species-density", args.species_density)):
         if value <= 0.0:
             parser.error(f"{name} must be positive")
     for name, value in (("--Lz", args.Lz), ("--t-eddy", args.t_eddy), ("--u-rms", args.u_rms)):
@@ -211,9 +214,14 @@ class RunSetup:
         self.sigma0             = (self.skindepth0 / self.larmor0) ** 2
         self.ampere_coefficient = self.skindepth0 ** 2 / self.larmor0
 
-        #! map length unit: d_i = sqrt(m_i/m_e) d0 (electron-ion) or d_e = d0 (pair)
+        #! skin depths at the density per species n_s [n0]:  d_e = d0 sqrt(1 / n_s),  d_i = d0 sqrt(m_i / (m_e n_s))  (m_e = m0)
+        self.species_density     = getattr(args, "species_density", 0.5)
+        self.electron_skin_depth = self.skindepth0 * np.sqrt(1.0 / self.species_density)
+        self.ion_skin_depth      = self.skindepth0 * np.sqrt(self.mass_ratio / self.species_density)
+
+        #! map length unit: d_i (electron-ion) or d_e (pair), both at the density per species
         self.is_electron_ion = self.mass_ratio > 1.0
-        self.length_unit     = self.skindepth0 * np.sqrt(self.mass_ratio) if self.is_electron_ion else self.skindepth0
+        self.length_unit     = self.ion_skin_depth if self.is_electron_ion else self.electron_skin_depth
         self.length_symbol   = "d_i" if self.is_electron_ion else "d_e"
         self.skin_depth_note = rf"$d_i = \sqrt{{m_i/m_e}}\,d_e = {np.sqrt(self.mass_ratio):.4g}\,d_e$" if self.is_electron_ion else None
 
@@ -301,12 +309,12 @@ class RunSetup:
 
     def time_label(self, t_code, step_index):
         """
-        Figure title:  line 1: Omega_ce t = t |B_g| / rho0,  omega_pe t = t / d0  (+ Omega_ci t = Omega_ce t / mu,  omega_pi t = omega_pe t / sqrt(mu));
+        Figure title:  line 1: Omega_ce t = t |B_g| / rho0,  omega_pe t = t sqrt(n_s) / d0 = t / d_e  (+ Omega_ci t = Omega_ce t / mu,  omega_pi t = omega_pe t / sqrt(mu));
                        line 2: t / tau_eddy, t c / L_x (light-crossing time L_x/c) and the d_i note.
         """
         if np.isnan(t_code):
             return f"step {step_index:09d}   (time not found -- check TIME_KEY)"
-        omega_pe_t = t_code / self.skindepth0
+        omega_pe_t = t_code / self.electron_skin_depth                    #! omega_pe = c / d_e, d_e at the density per species
         terms      = []
         if self.b_guide != 0.0:
             omega_ce_t = t_code * abs(self.b_guide) / self.larmor0
@@ -340,6 +348,7 @@ class RunSetup:
             print(f"    Box L_z              = {self.Lz:g} code units; maps at the mid-plane k = {self.Nz_global // 2} of {self.Nz_global}", flush=True)
         print(f"    rho0, d0, B_guide    = {self.larmor0:g}, {self.skindepth0:g}, {self.b_guide:g}   (sigma0 = {self.sigma0:.4g}, AMP = {self.ampere_coefficient:.4g})", flush=True)
         print(f"    Mass ratio          = {self.mass_ratio:g}  ({'electron-ion' if self.is_electron_ion else 'pair'} plasma; maps in {self.length_symbol})", flush=True)
+        print(f"    Density per species = {self.species_density:g} n0  (d_e = {self.electron_skin_depth:.4g}, d_i = {self.ion_skin_depth:.4g} code units)", flush=True)
         if self.t_eddy is not None:
             print(f"    Eddy turnover       = {self.t_eddy:.6g}  ({self.eddy_source})", flush=True)
         else:
@@ -357,7 +366,7 @@ class RunSetup:
 #! ============================================================
 def block_size(setup, Nx, Ny, block_de):
     #* divisor of gcd(Nx, Ny) closest to block_de d_e in cells, so the blocks tile the plane exactly
-    target   = block_de * setup.skindepth0 * Nx / setup.Lx
+    target   = block_de * setup.electron_skin_depth * Nx / setup.Lx          #! d_e at the density per species
     common   = int(np.gcd(int(Nx), int(Ny)))
     divisors = [d for d in range(1, common + 1) if common % d == 0]
     return min(divisors, key=lambda d: abs(d - target))
