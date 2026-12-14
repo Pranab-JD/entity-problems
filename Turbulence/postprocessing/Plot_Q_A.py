@@ -19,6 +19,7 @@ Usage:
 
 Required output (TOML [output.fields] quantities):  "N" or "N_1" + "N_2",  "B",  "Tij_1", "Tij_2",  "V_2" (and/or "V_1"),
 plus "J" or nothing (J = AMP curl B, filtered like the dump, is used when J is absent).
+Optional: "Nppc" (or "Nppc_1", "Nppc_2"): particles per cell, for the noise floor of the flow energy (K_flow_noise).
 
 Physics (non-relativistic moments; species s, c = 1, code units)
 ----------------------------------------------------------------
@@ -38,17 +39,40 @@ Physics (non-relativistic moments; species s, c = 1, code units)
     Closure (periodic box) d<E_th,s>/dt = <-(P_s . grad) . V_s>       (exact non-relativistically; to O(V^2) for relativistic temperatures)
     Anisotropy             p_par = b.P.b,  p_perp = (tr P - p_par) / 2,  b = B/|B|  (local field)
                            beta_par,s = 2 p_par,s / (sigma0 |B|^2)   (partial pressure of species s, as in the instability thresholds)
+    Single-fluid flow      I_s = relativistic inertia of species s ((e + p) Gamma^2; -> m_s n_s non-relativistically),  momentum M = sum_s I_s V_s
+                           K_flow = <|M|^2 / (2 sum_s I_s)>  (-> <rho |V_cm|^2 / 2>): the flow energy WITHOUT the counter-drift of the current carriers,
+                           sum_s I_s |V_s - V_cm|^2 / 2, which sum_s K_bulk_s contains
+    Noise floor            a cell mean of N particles has variance (v_th^2)/N, so K_flow carries  K_flow_noise = <sum_s (I_s / I) E_th,s / N_s>,
+                           N_s = Nppc_s x MOMENT_SMOOTHING_CELLS^D (particles entering one moment; equal stencil weights assumed)
+    Cross-helicity         energy-weighted ingredients for Energetics.py:  cross_flow_dB = <M . dB / sqrt(sum_s I_s)> = <sqrt(I) V_cm . dB>,
+                           dB_squared = <|dB|^2>,  dB = B - <B>;   sigma_c = 2 sqrt(sigma0) cross_flow_dB / (2 (K_flow - K_flow_noise) + sigma0 dB_squared)
 
     Cells where a reconstructed |V_s| >= VELOCITY_CAP (noise in J / n_e) are clipped to VELOCITY_CAP; their fraction is reported.
     Recommended for hot-electron runs: dump "V_1" (V_e then does not depend on J) and "T00_1", "T00_2" (exact internal energies).
+
+Instability thresholds and the regulation test
+----------------------------------------------
+    Curves: isocontours of constant maximum growth rate gamma_m from linear theory (bi-Maxwellian), p_perp/p_par = 1 + a / (beta_par - beta_0)^b
+      ions:       Verscharen et al. (2016, ApJ 831, 128), Table 1: gamma_m = 1e-3 and 1e-2 Omega_p (black and red);
+                  protons + electrons, T_par,e = T_par,p, isotropic electrons (closer to T_e = T_i runs than Hellinger et al. 2006, beta_e = 1)
+      electrons:  whistler (Gary & Wang 1996; gamma_m = 1e-2 Omega_ce as quoted, verify), electron firehose (Gary & Nishimura 2003; gamma_m not checked)
+    The fits assume a real mass ratio, omega_pe >> Omega_ce and non-relativistic species: they are guides, not exact limits, for other parameters.
+    Time: an instability acts only if gamma_m t >~ a few. Compare gamma_m with Omega_ci t_run (ions) before reading a crossing as "unstable".
+    2D with B0 out of the plane: k is nearly perpendicular to B, so parallel-propagating modes (proton cyclotron, parallel firehose, whistler)
+    are suppressed; their curves are drawn faded and their legend entries say so (PARALLEL_MODES_SUPPRESSED).
+    Regulation test (brazil_fluctuations.png): the mean (dB_par/|B|)^2 and (dB_perp/|B|)^2 of the magnetic fluctuations at wavelengths shorter
+    than FLUCTUATION_WAVELENGTH_DE, in each Brazil bin (Bale et al. 2009-style). dB = B - B_low on the block grid (periodic Gaussian low-pass),
+    dB_par along the low-passed field. Active instabilities show up as enhanced power at and beyond their curves (mirror: dB_par; firehose: dB_perp).
 
 Outputs
 -------
     heating_anisotropy_2D_NNNNNNNNN.png   per species (rows): T_s / (m_s c^2) (electrons in m_e c^2, ions in m_i c^2), log10(p_perp/p_par),
                                           -p theta (compressive), -Pi:D (incompressible), Brazil plot.  p_par, p_perp: along / across the LOCAL b = B/|B|
-    heating_anisotropy.txt                one row per dump (columns listed in its header)
+    heating_anisotropy.txt                one row per dump (columns listed in its header); threshold fractions: beyond_<instability>[_g<gamma_m>]_<s>;
+                                          single fluid: K_flow, K_flow_noise, inertia_mean (<sum_s I_s>), cross_flow_dB, dB_squared
     heating_anisotropy_summary.png        closure, Q_2/Q_1 (internal vs total), channels, current-sheet share, anisotropy, threshold fractions
     brazil_time_integrated.png            Brazil plots summed over all snapshots
+    brazil_fluctuations.png               mean ion-scale fluctuation power per Brazil bin (all snapshots), with the threshold curves
 
     Box means are full-resolution plane means (2D: the box). Maps and Brazil plots use BLOCK_DE x BLOCK_DE [d_e] block averages
     of the moments (P, n, B), so particle noise does not widen the anisotropy distribution; the pressure-strain maps are block
@@ -81,6 +105,7 @@ AUTO_PERCENTILE = 99.5                    #! automatic colour limits: this perce
 SHEET_THRESHOLDS = (2.0, 3.0, 4.0)        #! current sheets: |J| > n J_rms (plane), for each n
 DENSITY_FLOOR   = 1.0e-3                  #! n_s floored at DENSITY_FLOOR x <n_s> where it divides (velocity reconstruction)
 VELOCITY_CAP    = 0.99                    #! [c] reconstructed |V_s| above this (unphysical, from noise) is clipped; the fraction is reported
+MOMENT_SMOOTHING_CELLS = 1                #! moment smoothing width [cells] in the TOML (1: none); particles per moment = Nppc x this^D
 JUTTNER_TOLERANCE  = 1.0e-8               #! without T00_s: iterate the enthalpy subtraction until max relative change < this
 JUTTNER_MAX_ITERATIONS = 40               #!   (converges ~x3 per iteration at |V| = 0.5 c, faster for slower flows)
 
@@ -88,18 +113,38 @@ JUTTNER_MAX_ITERATIONS = 40               #!   (converges ~x3 per iteration at |
 BRAZIL_LOG_BETA  = (-3.0, 2.0, 120)
 BRAZIL_LOG_RATIO = (-1.0, 1.0, 120)
 
-#! Instability thresholds, p_perp/p_par = 1 + a / (beta_par - beta_0)^b  ->  (label, a, b, beta_0, line style)
-#! a > 0: instability above the curve (cyclotron, mirror, whistler); a < 0: below (firehose). Fits for growth rate 1e-3 Omega_c.
+#! Instability thresholds, p_perp/p_par = 1 + a / (beta_par - beta_0)^b  ->  (label, gamma_m, a, b, beta_0, line style, propagation)
+#!   gamma_m:      maximum growth rate of the isocontour [cyclotron frequency of the species]; None: not stated by the source
+#!   a > 0:        unstable above the curve (cyclotron, mirror, whistler); a < 0: below (firehose)
+#!   propagation:  "parallel" (k || B: suppressed in 2D with B0 out of the plane), "oblique", "unknown"
 ANISOTROPY_THRESHOLDS = {
-    "ion": [("proton cyclotron", 0.43, 0.42, -0.0004, "-"), ("mirror", 0.77, 0.76, -0.016, "--"), ("parallel firehose", -0.47, 0.53, 0.59, "-."), ("oblique firehose", -1.4, 1.0, -0.11, ":")],   #! Hellinger et al. (2006)
-    "electron": [("whistler", 0.36, 0.55, 0.0, "-"), ("electron firehose", -1.29, 0.97, 0.0, "--")],                                                                                         #! Gary & Wang (1996); Gary & Nishimura (2003)
-    "pair": [],                                                                                                                                                                                  #! none by default: the fits above assume an electron-proton plasma
+    "ion": [                                                                                     #! Verscharen et al. (2016, ApJ 831, 128), Table 1
+        ("proton cyclotron",  1e-3,  0.437, 0.428, -0.003, "-",  "parallel"),
+        ("mirror",            1e-3,  0.801, 0.763, -0.063, "--", "oblique"),
+        ("parallel firehose", 1e-3, -0.497, 0.566,  0.543, "-.", "parallel"),
+        ("oblique firehose",  1e-3, -1.390, 1.005, -0.111, ":",  "oblique"),
+        ("proton cyclotron",  1e-2,  0.649, 0.400,  0.0,   "-",  "parallel"),
+        ("mirror",            1e-2,  1.040, 0.633, -0.012, "--", "oblique"),
+        ("parallel firehose", 1e-2, -0.647, 0.583,  0.713, "-.", "parallel"),
+        ("oblique firehose",  1e-2, -1.447, 1.000, -0.148, ":",  "oblique"),
+    ],
+    "electron": [
+        ("whistler",          1e-2,  0.36,  0.55,   0.0,   "-",  "parallel"),                    #! Gary & Wang (1996); gamma_m as quoted (verify)
+        ("electron firehose", None, -1.29,  0.97,   0.0,   "--", "unknown"),                     #! Gary & Nishimura (2003); gamma_m not checked
+    ],
+    "pair": [],                                                                                  #! none by default: the fits above assume an electron-proton plasma
 }
+GROWTH_RATE_COLOURS = {1e-3: "k", 1e-2: "tab:red"}   #! curve colour per gamma_m (others, and None: black)
+PARALLEL_MODES_SUPPRESSED = None          #! True: B0 out of the simulation plane, parallel-propagating modes drawn faded; None -> True in 2D, False in 3D
+
+#! Regulation test: mean magnetic fluctuation power per Brazil bin
+FLUCTUATION_WAVELENGTH_DE = 30.0          #! [d_e] keep wavelengths shorter than this (half-power point of the Gaussian high-pass); ~ a few rho_i
+FLUCTUATION_MIN_COUNT     = 20            #! brazil_fluctuations.png: bins with fewer block cells (all snapshots) are left blank
 
 #! Colour limits, as they appear on the colourbar; None -> automatic (the log prints the limits used)
 COLOUR_LIMITS = {
-    "temperature_1": (2e-2, 2e-1),    #! electron temperature T_e / (m_e c^2):               (LOW, HIGH)
-    "temperature_2": (9e-4, 9e-3),    #! ion T_i / (m_i c^2), or positron T / (m_e c^2):     (LOW, HIGH)
+    "temperature_1": None,    #! electron temperature T_e / (m_e c^2):               (LOW, HIGH)
+    "temperature_2": None,    #! ion T_i / (m_i c^2), or positron T / (m_e c^2):     (LOW, HIGH)
     "anisotropy":  None,      #! log10(p_perp / p_par):                V -> [-V, V]
     "p_theta":     None,      #! -p theta:                             V -> [-V, V]      [n0 m_e c^2 per code time]
     "PiD":         None,      #! -Pi:D:                                V -> [-V, V]      [n0 m_e c^2 per code time]
@@ -137,6 +182,9 @@ SPECIES_SYMBOL = {1: "e", 2: "i"} if setup.is_electron_ion else {1: "e^-", 2: "e
 SPECIES_KIND   = {1: "electron", 2: "ion"} if setup.is_electron_ion else {1: "pair", 2: "pair"}
 SPECIES_COLOUR = {1: "tab:blue", 2: "tab:red"}
 
+#! parallel-propagating modes need k || B; in 2D with B0 out of the plane, k is nearly perpendicular to B
+PARALLEL_SUPPRESSED = (not setup.is_3d) if PARALLEL_MODES_SUPPRESSED is None else bool(PARALLEL_MODES_SUPPRESSED)
+
 #! ============================================================
 #! Panels: (label, kind, cmap, group); one row per species
 #! ============================================================
@@ -155,27 +203,52 @@ PANEL_UNITS = {"temperature_1": "", "temperature_2": "", "anisotropy": "", "p_th
 USER_LIMITS = parse_colour_limits(COLOUR_LIMITS, ALL_PANELS)
 
 #! ============================================================
+#! Thresholds: names, legend entries, suppression
+#! ============================================================
+def threshold_key(label, growth_rate):
+    #* column-name fragment, e.g. "mirror_g1e-02"; a threshold without a stated growth rate keeps the bare label
+    return label.replace(" ", "_") + (f"_g{growth_rate:.0e}" if growth_rate is not None else "")
+
+def is_suppressed(propagation):
+    #* parallel-propagating modes are suppressed when k cannot be along B (2D, B0 out of the plane)
+    return PARALLEL_SUPPRESSED and propagation == "parallel"
+
+def threshold_legend(label, growth_rate, propagation):
+    #* legend entry: label, gamma_m as a power of ten, and the 2D suppression
+    text = label
+    if growth_rate is not None:
+        text += rf", $\gamma_m = 10^{{{int(round(np.log10(growth_rate)))}}}$"
+    if is_suppressed(propagation):
+        text += " (suppressed in 2D)"
+    return text
+
+#! ============================================================
 #! Time-series columns (one row per dump)
 #! ============================================================
-def threshold_key(label):
-    return label.replace(" ", "_")
-
 COLUMNS = ["time"]
 for s in SPECIES:
     COLUMNS += [f"E_th_{s}", f"K_bulk_{s}", f"K_total_{s}", f"p_par_{s}", f"p_perp_{s}", f"neg_p_theta_{s}", f"neg_PiD_{s}", f"pressure_strain_{s}", f"temperature_{s}", f"clipped_velocity_{s}"]
+COLUMNS += ["K_flow", "K_flow_noise", "inertia_mean", "cross_flow_dB", "dB_squared"]          #! single fluid (both species needed)
 for n in SHEET_THRESHOLDS:
     COLUMNS += [f"sheet_area_{n:g}"] + [f"sheet_{quantity}_{s}_{n:g}" for s in SPECIES for quantity in ("neg_p_theta", "neg_PiD")]
 for s in SPECIES:
-    COLUMNS += [f"beyond_{threshold_key(label)}_{s}" for label, *_ in ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]]
+    COLUMNS += [f"beyond_{threshold_key(label, growth_rate)}_{s}" for label, growth_rate, *_ in ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]]
+
+def thresholds_summary(s):
+    entries = [f"{label}" + (f" ({growth_rate:.0e})" if growth_rate is not None else "") + (" [suppressed]" if is_suppressed(propagation) else "") for label, growth_rate, _a, _b, _beta_0, _style, propagation in ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]]
+    return ", ".join(entries) or "none"
 
 setup.print_summary([f"J requested from    = {'the dump (AMP curl(B) if absent)' if args.J_from == 'data' else 'AMP curl(B)'}",
                      f"Species             = 1: {setup.species_name[1]}, 2: {setup.species_name[2]}   (q = {setup.species_charge[1]:+g}, {setup.species_charge[2]:+g};  m = {setup.species_mass[1]:g}, {setup.species_mass[2]:g})",
                      f"Current sheets      = |J| > {', '.join(f'{n:g}' for n in SHEET_THRESHOLDS)} x J_rms",
-                     f"Thresholds drawn    = {', '.join(label for label, *_ in ANISOTROPY_THRESHOLDS[SPECIES_KIND[1]]) or 'none'} (species 1);  {', '.join(label for label, *_ in ANISOTROPY_THRESHOLDS[SPECIES_KIND[2]]) or 'none'} (species 2)",
+                     f"Thresholds drawn    = species 1: {thresholds_summary(1)};  species 2: {thresholds_summary(2)}",
+                     f"Parallel modes      = {'suppressed (2D, B0 out of the plane): drawn faded' if PARALLEL_SUPPRESSED else 'allowed'}",
+                     f"Fluctuation test    = wavelengths < {FLUCTUATION_WAVELENGTH_DE:g} d_e, bins with >= {FLUCTUATION_MIN_COUNT} block cells",
                      f"Stats file          = {args.stats if args.stats else 'none (no total-energy Q_2/Q_1 from the stats)'}"])
 
 BETA_EDGES  = np.linspace(*BRAZIL_LOG_BETA[:2],  BRAZIL_LOG_BETA[2] + 1)
 RATIO_EDGES = np.linspace(*BRAZIL_LOG_RATIO[:2], BRAZIL_LOG_RATIO[2] + 1)
+BRAZIL_SHAPE = (len(BETA_EDGES) - 1, len(RATIO_EDGES) - 1)
 
 #! ============================================================
 #! Pass 1: read each local dump once
@@ -185,11 +258,22 @@ def threshold_ratio(beta_par, a, b, beta_0):
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(beta_par > beta_0, 1.0 + a / np.power(np.maximum(beta_par - beta_0, 1e-30), b), np.nan)
 
+def gaussian_lowpass_periodic(field, sigma_cells):
+    #* periodic Gaussian low-pass of a 2D array via FFT: transfer exp(-k^2 sigma^2 / 2), k in rad per array cell, sigma in array cells
+    ky = 2.0 * np.pi * np.fft.fftfreq(field.shape[0])
+    kx = 2.0 * np.pi * np.fft.rfftfreq(field.shape[1])
+    transfer = np.exp(-0.5 * sigma_cells**2 * (ky[:, None]**2 + kx[None, :]**2))
+    return np.fft.irfft2(np.fft.rfft2(field.astype(np.float64)) * transfer, s=field.shape)
+
+#! Gaussian half-power point: exp(-k^2 sigma^2 / 2) = 1/2 at k sigma = sqrt(2 ln 2)  ->  sigma = lambda_c sqrt(2 ln 2) / (2 pi)
+FLUCTUATION_SIGMA_BLOCKS = (FLUCTUATION_WAVELENGTH_DE / BLOCK_DE) * np.sqrt(2.0 * np.log(2.0)) / (2.0 * np.pi)
+
 def analyse_snapshot(fname):
     missing, notes = set(), set()
     scalars = {column: float("nan") for column in COLUMNS}
     panels  = {}
-    histograms = {s: np.zeros((len(BETA_EDGES) - 1, len(RATIO_EDGES) - 1), dtype=np.int64) for s in SPECIES}
+    histograms = {s: np.zeros(BRAZIL_SHAPE, dtype=np.int64) for s in SPECIES}
+    fluctuation_sums = {s: {"par": np.zeros(BRAZIL_SHAPE), "perp": np.zeros(BRAZIL_SHAPE)} for s in SPECIES}       #! sum of (dB/|B|)^2 per Brazil bin
 
     with Stream(fname, "r") as stream:
         next(stream.steps())
@@ -217,18 +301,39 @@ def analyse_snapshot(fname):
             tensors[s] = None if probe else components
         energy_densities = {s: read_plane(stream, f"fT00_{s}", Nx, Ny, Nz, k_mid, set()) for s in SPECIES}      #! optional: exact internal energy
 
+        #! optional: particles per cell for the noise floor of the flow energy; per species, else all species split equally
+        particles_per_cell = {s: read_plane(stream, f"fNppc_{s}", Nx, Ny, Nz, k_mid, set()) for s in SPECIES}
+        if any(count is None for count in particles_per_cell.values()):
+            all_species_count  = read_plane(stream, "fNppc", Nx, Ny, Nz, k_mid, set())
+            particles_per_cell = {s: (None if all_species_count is None else all_species_count / float(len(SPECIES))) for s in SPECIES}
+            if all_species_count is not None:
+                notes.add("Nppc of all species split equally between the species (dump Nppc_1, Nppc_2 to avoid this)")
+
     block    = block_size(setup, Nx, Ny, BLOCK_DE)
     have_B   = Bx is not None and By is not None and Bz is not None
     spacing  = {1: setup.Lx / Nx, 2: setup.Ly / Ny, 3: (setup.Lz / Nz if Nz is not None else None)}
     n_cells  = float(Nx * Ny)
 
     #! local field direction (full resolution and block-averaged)
+    fluctuation_par, fluctuation_perp = None, None
     if have_B:
         B_squared = Bx.astype(np.float64)**2 + By**2 + Bz**2
         B_unit    = [component / np.sqrt(B_squared) for component in (Bx, By, Bz)]
         B_block   = [block_average(component, block) for component in (Bx, By, Bz)]
         B_block_squared = B_block[0].astype(np.float64)**2 + B_block[1]**2 + B_block[2]**2
         B_block_unit    = [component / np.sqrt(B_block_squared) for component in B_block]
+
+        #! regulation test, block grid:  dB = B - B_low (periodic Gaussian low-pass),  dB_par = dB . B_low / |B_low|,  dB_perp^2 = |dB|^2 - dB_par^2
+        B_low = [gaussian_lowpass_periodic(component, FLUCTUATION_SIGMA_BLOCKS) for component in B_block]
+        B_low_squared = B_low[0]**2 + B_low[1]**2 + B_low[2]**2
+        dB = [B_block[i].astype(np.float64) - B_low[i] for i in range(3)]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            dB_par = (dB[0] * B_low[0] + dB[1] * B_low[1] + dB[2] * B_low[2]) / np.sqrt(B_low_squared)
+            fluctuation_par  = dB_par**2 / B_low_squared                                                          #! (dB_par / |B_low|)^2
+            fluctuation_perp = np.maximum(dB[0]**2 + dB[1]**2 + dB[2]**2 - dB_par**2, 0.0) / B_low_squared       #! (dB_perp / |B_low|)^2
+        del B_low, B_low_squared, dB, dB_par
+        if Nz is not None:
+            notes.add("fluctuation test: in-plane Gaussian high-pass of the mid-plane (3D)")
 
     #! current-sheet masks on the plane:  |J| > n J_rms
     sheet_masks = {}
@@ -239,6 +344,11 @@ def analyse_snapshot(fname):
             sheet_masks[n] = J_magnitude > n * J_rms
             scalars[f"sheet_area_{n:g}"] = float(np.mean(sheet_masks[n]))
         del J_magnitude
+
+    #! single-fluid accumulators (float32 planes):  M = sum_s I_s V_s,  I = sum_s I_s,  noise numerator sum_s I_s E_th,s / N_s
+    flow_momentum, flow_inertia, flow_noise_numerator, flow_species = None, None, None, 0
+    noise_available = all(particles_per_cell[s] is not None for s in SPECIES)
+    stencil_factor  = float(MOMENT_SMOOTHING_CELLS) ** (3 if Nz is not None else 2)
 
     for s in SPECIES:
         density, velocity, tensor = densities[s], velocities[s], tensors[s]
@@ -302,6 +412,23 @@ def analyse_snapshot(fname):
         P = lambda i, j: pressure_tensor[(min(i, j), max(i, j))]
         trace    = P(1, 1) + P(2, 2) + P(3, 3)
         pressure = trace / 3.0
+
+        #! single fluid: accumulate I_s V_s, I_s and I_s E_th,s / N_s  (N_s = particles entering one moment)
+        species_momentum = [(inertia * velocity[i]).astype(np.float32) for i in range(3)]
+        if flow_momentum is None:
+            flow_momentum, flow_inertia = species_momentum, np.asarray(inertia, dtype=np.float32).copy()
+            flow_noise_numerator = np.zeros_like(flow_inertia) if noise_available else None
+        else:
+            for i in range(3):
+                flow_momentum[i] += species_momentum[i]
+            flow_inertia += np.asarray(inertia, dtype=np.float32)
+        if noise_available:
+            effective_count = particles_per_cell[s].astype(np.float64) * stencil_factor
+            with np.errstate(invalid="ignore", divide="ignore"):
+                flow_noise_numerator += np.where(effective_count > 0.0, inertia * internal / effective_count, 0.0).astype(np.float32)
+            del effective_count
+        flow_species += 1
+        del species_momentum
 
         scalars[f"E_th_{s}"]            = float(np.mean(internal, dtype=np.float64))                                      #! <rest-frame internal energy>
         scalars[f"K_total_{s}"]         = float(np.mean(kinetic, dtype=np.float64))                                       #! <T00 - n m> (compare with the stats)
@@ -367,17 +494,41 @@ def analyse_snapshot(fname):
         panels[symbol_panels[1][0]] = log_ratio_map.astype(np.float32)
 
         valid = np.isfinite(ratio_block) & np.isfinite(beta_par_block) & (ratio_block > 0.0) & (beta_par_block > 0.0)
-        histograms[s] += np.histogram2d(np.log10(beta_par_block[valid]), np.log10(ratio_block[valid]), bins=[BETA_EDGES, RATIO_EDGES])[0].astype(np.int64)
+        brazil_coordinates = (np.log10(beta_par_block[valid]), np.log10(ratio_block[valid]))
+        histograms[s] += np.histogram2d(*brazil_coordinates, bins=[BETA_EDGES, RATIO_EDGES])[0].astype(np.int64)
+
+        #! regulation test: sum of the fluctuation power per Brazil bin (divided by the counts on rank 0); non-finite power counts as 0
+        for kind, power in (("par", fluctuation_par), ("perp", fluctuation_perp)):
+            fluctuation_sums[s][kind] += np.histogram2d(*brazil_coordinates, bins=[BETA_EDGES, RATIO_EDGES], weights=np.nan_to_num(power[valid], nan=0.0, posinf=0.0))[0]
 
         #! fraction of block cells beyond each threshold (above for a > 0, below for a < 0)
-        for label, a, b, beta_0, _style in ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]:
+        for label, growth_rate, a, b, beta_0, _style, _propagation in ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]:
             curve = threshold_ratio(beta_par_block[valid], a, b, beta_0)
             with np.errstate(invalid="ignore"):
                 beyond = (ratio_block[valid] > curve) if a > 0 else (ratio_block[valid] < curve)
-            scalars[f"beyond_{threshold_key(label)}_{s}"] = float(np.sum(beyond & np.isfinite(curve))) / max(int(np.sum(valid)), 1)
+            scalars[f"beyond_{threshold_key(label, growth_rate)}_{s}"] = float(np.sum(beyond & np.isfinite(curve))) / max(int(np.sum(valid)), 1)
+
+    #! single-fluid flow energy, its noise floor and the cross-helicity ingredients (both species needed)
+    if flow_species == len(SPECIES):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            inverse_inertia = np.where(flow_inertia > 0.0, 1.0 / flow_inertia, 0.0).astype(np.float32)
+        momentum_squared = flow_momentum[0]**2 + flow_momentum[1]**2 + flow_momentum[2]**2
+        scalars["K_flow"]       = float(np.mean(0.5 * momentum_squared * inverse_inertia, dtype=np.float64))         #! <|M|^2 / (2 I)>
+        scalars["inertia_mean"] = float(np.mean(flow_inertia, dtype=np.float64))                                    #! <I>
+        if flow_noise_numerator is not None:
+            scalars["K_flow_noise"] = float(np.mean(flow_noise_numerator * inverse_inertia, dtype=np.float64))      #! <sum_s (I_s / I) E_th,s / N_s>
+        if have_B:
+            dB = [(component - np.float32(np.mean(component, dtype=np.float64))).astype(np.float32) for component in (Bx, By, Bz)]   #! dB = B - <B>
+            scalars["dB_squared"]    = float(np.mean(dB[0]**2 + dB[1]**2 + dB[2]**2, dtype=np.float64))
+            scalars["cross_flow_dB"] = float(np.mean((flow_momentum[0] * dB[0] + flow_momentum[1] * dB[1] + flow_momentum[2] * dB[2]) * np.sqrt(inverse_inertia), dtype=np.float64))   #! <sqrt(I) V_cm . dB>
+            del dB
+        del inverse_inertia, momentum_squared
+    if not noise_available:
+        notes.add("no Nppc in the dumps: K_flow_noise not computed (add \"Nppc\" to [output.fields])")
+    del flow_momentum, flow_inertia, flow_noise_numerator
 
     panels = {label: (None if data is None else np.asarray(data, dtype=np.float32)) for label, data in panels.items()}
-    return {"step": step_from_fname(fname), "t_code": t_code, "scalars": scalars, "panels": panels, "histograms": histograms, "missing": missing, "notes": notes, "J_source": J_source}
+    return {"step": step_from_fname(fname), "t_code": t_code, "scalars": scalars, "panels": panels, "histograms": histograms, "fluctuation_sums": fluctuation_sums, "missing": missing, "notes": notes, "J_source": J_source}
 
 records = []
 for index, fname in enumerate(setup.files_local):
@@ -395,10 +546,11 @@ missing_all = set().union(*comm.allgather(set().union(*[record["missing"] for re
 notes_all   = set().union(*comm.allgather(set().union(*[record["notes"] for record in records]) if records else set()))
 sources_all = set().union(*comm.allgather({record["J_source"] for record in records}))
 
-#! Brazil histograms: summed over all snapshots on rank 0; per-snapshot colour scale from the global maximum count
-histograms_local_sum = {s: sum((record["histograms"][s] for record in records), np.zeros((len(BETA_EDGES) - 1, len(RATIO_EDGES) - 1), dtype=np.int64)) for s in SPECIES}
+#! Brazil histograms and fluctuation sums: summed over all snapshots on rank 0; per-snapshot colour scale from the global maximum count
+histograms_local_sum = {s: sum((record["histograms"][s] for record in records), np.zeros(BRAZIL_SHAPE, dtype=np.int64)) for s in SPECIES}
 histograms_total     = {s: comm.reduce(histograms_local_sum[s], op=MPI.SUM, root=0) for s in SPECIES}
 histogram_max        = comm.allreduce(max([int(record["histograms"][s].max()) for record in records for s in SPECIES] + [1]), op=MPI.MAX)
+fluctuation_total    = {s: {kind: comm.reduce(sum((record["fluctuation_sums"][s][kind] for record in records), np.zeros(BRAZIL_SHAPE)), op=MPI.SUM, root=0) for kind in ("par", "perp")} for s in SPECIES}
 
 if setup.per_frame:
     fixed_limits = None
@@ -426,15 +578,17 @@ if setup.rank == 0:
 #! ============================================================
 extent = setup.map_extent()
 
-def draw_brazil(ax, counts, s, vmax, title):
-    #* Brazil plot: counts of block cells in (log10 beta_par, log10 p_perp/p_par), with the threshold curves
-    counts = np.ma.masked_equal(counts.T, 0)
-    image  = ax.pcolormesh(BETA_EDGES, RATIO_EDGES, counts, cmap="viridis", norm=LogNorm(vmin=1, vmax=max(vmax, 2)), shading="flat")
+def draw_threshold_curves(ax, s):
+    #* threshold curves for species s: line style per instability, colour per gamma_m, faded when suppressed in 2D
     beta_line = np.linspace(BETA_EDGES[0], BETA_EDGES[-1], 400)
-    for label, a, b, beta_0, style in ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]:
+    for label, growth_rate, a, b, beta_0, style, propagation in ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]:
         with np.errstate(invalid="ignore"):
             curve = threshold_ratio(10.0**beta_line, a, b, beta_0)
-            ax.plot(beta_line, np.where(curve > 0.0, np.log10(np.where(curve > 0.0, curve, 1.0)), np.nan), color="k", ls=style, lw=1.1, label=label)
+            log_curve = np.where(curve > 0.0, np.log10(np.where(curve > 0.0, curve, 1.0)), np.nan)
+        ax.plot(beta_line, log_curve, color=GROWTH_RATE_COLOURS.get(growth_rate, "k"), ls=style, lw=1.1, alpha=(0.35 if is_suppressed(propagation) else 1.0), label=threshold_legend(label, growth_rate, propagation))
+
+def decorate_brazil_axes(ax, s, title):
+    #* axes, isotropy line, limits, labels and legend shared by every Brazil-type panel
     ax.axhline(0.0, color="0.5", lw=0.8)
     ax.set_xlim(BETA_EDGES[0], BETA_EDGES[-1])
     ax.set_ylim(RATIO_EDGES[0], RATIO_EDGES[-1])
@@ -442,7 +596,14 @@ def draw_brazil(ax, counts, s, vmax, title):
     ax.set_ylabel(rf"$\log_{{10}}(p_\perp/p_\parallel)_{{{SPECIES_SYMBOL[s]}}}$")
     ax.set_title(title)
     if ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]:
-        ax.legend(fontsize=7, loc="upper right")
+        ax.legend(fontsize=6, loc="upper right")
+
+def draw_brazil(ax, counts, s, vmax, title):
+    #* Brazil plot: counts of block cells in (log10 beta_par, log10 p_perp/p_par), with the threshold curves
+    counts = np.ma.masked_equal(counts.T, 0)
+    image  = ax.pcolormesh(BETA_EDGES, RATIO_EDGES, counts, cmap="viridis", norm=LogNorm(vmin=1, vmax=max(vmax, 2)), shading="flat")
+    draw_threshold_curves(ax, s)
+    decorate_brazil_axes(ax, s, title)
     return image
 
 for record in records:
@@ -487,7 +648,10 @@ if setup.rank == 0 and len(rows) > 0:
     header = ("Species heating, pressure-strain and anisotropy, one row per field dump (plane means at full resolution; code units: energy n0 m_e c^2, rates per code time)\n"
               "E_th = <rest-frame internal energy>, K_total = <T00 - n m> (from T00_s if dumped, else Maxwell-Juttner model), K_bulk = K_total - E_th (all relativistic, see docstring);\n"
               "neg_p_theta = <-p theta>, neg_PiD = <-Pi:D>, pressure_strain = their sum, temperature = <p>/<n> [m_e c^2], clipped_velocity_s = fraction of cells with reconstructed |V_s| >= cap;\n"
-              "sheet_area_n = area fraction with |J| > n J_rms, sheet_<channel>_s_n = that area's contribution to the box mean; beyond_<threshold>_s = fraction of block cells beyond the threshold\n"
+              "K_flow = <|sum_s I_s V_s|^2 / (2 sum_s I_s)> (single-fluid flow, no counter-drift), K_flow_noise = its particle-noise floor, inertia_mean = <sum_s I_s>,\n"
+              "cross_flow_dB = <sqrt(I) V_cm . dB>, dB_squared = <|B - <B>|^2>  (sigma_c = 2 sqrt(sigma0) cross_flow_dB / (2 (K_flow - K_flow_noise) + sigma0 dB_squared));\n"
+              "sheet_area_n = area fraction with |J| > n J_rms, sheet_<channel>_s_n = that area's contribution to the box mean;\n"
+              "beyond_<threshold>_g<gamma_m>_s = fraction of block cells beyond the threshold isocontour of maximum growth rate gamma_m [cyclotron frequency] (no _g: rate not stated)\n"
               + "  ".join(output_columns))
     np.savetxt(os.path.join(setup.outdir, "heating_anisotropy.txt"), output_table, fmt="%.8e", header=header, comments="# ")
     print(f"Wrote {os.path.join(setup.outdir, 'heating_anisotropy.txt')}", flush=True)
@@ -550,12 +714,12 @@ if setup.rank == 0 and len(rows) > 0:
     ax.axhline(1.0, color="0.5", lw=0.8)
     ax.set_title("(e) Box-mean pressure anisotropy")
 
-    #! (f) fraction of block cells beyond each threshold
+    #! (f) fraction of block cells beyond each threshold: colour per species, style per instability, thick for gamma_m = 1e-2, faded if suppressed in 2D
     ax = axs[1, 2]
     drawn = False
     for s in SPECIES:
-        for label, a, b, beta_0, style in ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]:
-            ax.plot(time_values, table[f"beyond_{threshold_key(label)}_{s}"], color=SPECIES_COLOUR[s], ls=style, lw=1.4, label=f"{label} ({SPECIES_SYMBOL[s]})")
+        for label, growth_rate, a, b, beta_0, style, propagation in ANISOTROPY_THRESHOLDS[SPECIES_KIND[s]]:
+            ax.plot(time_values, table[f"beyond_{threshold_key(label, growth_rate)}_{s}"], color=SPECIES_COLOUR[s], ls=style, lw=(2.2 if growth_rate == 1e-2 else 1.2), alpha=(0.35 if is_suppressed(propagation) else 1.0), label=f"{threshold_legend(label, growth_rate, propagation)} ({SPECIES_SYMBOL[s]})")
             drawn = True
     if not drawn:
         ax.text(0.5, 0.5, "no thresholds set\n(ANISOTROPY_THRESHOLDS)", transform=ax.transAxes, ha="center", va="center", fontsize=11, color="0.5")
@@ -565,7 +729,7 @@ if setup.rank == 0 and len(rows) > 0:
         ax.set_xlabel(time_label)
         ax.tick_params(axis="both", which="major", labelsize=10, length=6)
         if ax.get_legend_handles_labels()[0]:
-            ax.legend(fontsize=8)
+            ax.legend(fontsize=(6 if ax is axs[1, 2] else 8))
     fig.suptitle(f"{'Electron-ion' if setup.is_electron_ion else 'Pair'} plasma: heating and anisotropy", fontsize=14)
     fig.tight_layout()
     fig.savefig(os.path.join(setup.outdir, "heating_anisotropy.png"), dpi=150)
@@ -582,6 +746,30 @@ if setup.rank == 0 and len(rows) > 0:
     fig.savefig(os.path.join(setup.outdir, "brazil_time_integrated.png"), dpi=150)
     plt.close(fig)
     print(f"Wrote {os.path.join(setup.outdir, 'brazil_time_integrated.png')}", flush=True)
+
+    #* regulation test: mean fluctuation power per Brazil bin, <(dB/|B|)^2> = sum / counts (bins with < FLUCTUATION_MIN_COUNT cells blank)
+    fig, axs = plt.subplots(2, 2, figsize=(14, 11))
+    for row, s in enumerate(SPECIES):
+        counts = histograms_total[s].astype(np.float64)
+        for column, (kind, symbol) in enumerate((("par", r"\parallel"), ("perp", r"\perp"))):
+            ax = axs[row, column]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                mean_power = np.where(counts >= FLUCTUATION_MIN_COUNT, fluctuation_total[s][kind] / counts, np.nan)
+            positive = mean_power[np.isfinite(mean_power) & (mean_power > 0.0)]
+            if positive.size == 0:
+                ax.text(0.5, 0.5, "no bins with enough cells", transform=ax.transAxes, ha="center", va="center", fontsize=11, color="0.5")
+                decorate_brazil_axes(ax, s, f"{setup.species_name[s]}")
+                continue
+            power_norm = LogNorm(vmin=float(np.percentile(positive, 1.0)), vmax=float(np.percentile(positive, 99.0)))
+            image = ax.pcolormesh(BETA_EDGES, RATIO_EDGES, np.ma.masked_invalid(mean_power.T), cmap="magma", norm=power_norm, shading="flat")
+            draw_threshold_curves(ax, s)
+            decorate_brazil_axes(ax, s, rf"{setup.species_name[s]}: $\langle(\delta B_{{{symbol}}}/|B|)^2\rangle$ per bin")
+            fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04).set_label(rf"$\langle(\delta B_{{{symbol}}}/|B|)^2\rangle$,  $\lambda < {FLUCTUATION_WAVELENGTH_DE:g}\,d_e$")
+    fig.suptitle(f"Regulation test: fluctuation power per Brazil bin (all {len(rows)} snapshots; enhanced power at/beyond a curve = active instability)", fontsize=13)
+    fig.tight_layout()
+    fig.savefig(os.path.join(setup.outdir, "brazil_fluctuations.png"), dpi=150)
+    plt.close(fig)
+    print(f"Wrote {os.path.join(setup.outdir, 'brazil_fluctuations.png')}", flush=True)
 
 comm.Barrier()
 if setup.rank == 0:
