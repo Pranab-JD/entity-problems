@@ -46,16 +46,25 @@
 //!  INITIAL STATE (t = 0)
 //!   - B = B_guide z + B_perturbed. B_perturbed: solenoidal Fourier modes, kmin <= |n| <= kmax (k = 2 pi n / L),
 //!     shell spectrum E(k) ~ k^spectral_slope, random phases, exact RMS. Amplitudes use the Yee-matched k~, so div(B) = 0 on the grid.
-//!   - Flow u_perturbed: same construction, independent phases (v_seed). RMS = (B_perturbed_rms / B_rms) vA (relativistic),
+//!   - Flow u_perturbed (IC1, IC3): same construction, independent phases (v_seed). RMS = (B_perturbed_rms / B_rms) vA (relativistic),
 //!     scaled by s <= 1 so that each species stays below u_total_cap [< c].
 //!   - Particles: uniform n_s = n_tot/2, exact Maxwell-Juttner at T_s, drifting at u_perturbed + u_drift_species.
-//!     The drifts carry J (InitFields::loaded_current), shared between the species by enthalpy at zero net momentum.
-//!   - E = -(u_motional x B), u_motional = field-line velocity (u_perturbed, plus the Hall part when the species differ).
+//!     The drifts carry J (InitFields::loaded_current), shared between the species by enthalpy at zero net momentum (IC1, IC2).
+//!   - E = -(u_motional x B), u_motional = field-line velocity (u_perturbed, plus the Hall part when the species differ) (IC1, IC2).
 //!   - Charge rho = AMP div(E), loaded by displacing the two species in opposite directions along E;
-//!     velocities are redrawn at the displaced positions.
+//!     velocities are redrawn at the displaced positions (IC3, IC4: no displacement, velocities redrawn at the particle positions).
 //!   - Startup printout, also written to <simulation.name>/Simulation_params.txt, followed by a Gauss-law check.
 //!
+//!  INITIAL CONDITIONS (setup.initial_condition); every IC loads the same B = B_guide z + B_perturbed
+//!     IC   flow u_perturbed   current J = AMP curl(B)   E = -(u_motional x B), rho = AMP div(E)
+//!     1    yes                loaded                    loaded                                       self-consistent
+//!     2    no                 loaded                    loaded (0 for pair at equal T; Hall E for ion-electron)
+//!     3    yes                J = 0                     E = 0
+//!     4    no                 J = 0                     E = 0                                        magnetic perturbation only
+//!   IC3, IC4: all of curl(B) is displacement current at t = 0 (inductive transient); in IC3 the flow also crosses B at E = 0.
+//!
 //!  INPUTS ([setup]; fields in code units)
+//!     initial_condition               1, 2, 3 or 4 (table above; required). Replaces perturb_velocity
 //!     B_guide                         Guide field along Z
 //!     B_perturbed_rms                 RMS |B_perturbed|
 //!     kmin, kmax                      mode-number band, k = 2 pi n / L
@@ -66,7 +75,6 @@
 //!     turb_rand_amp                   Gaussian random mode amplitudes
 //!     temperature                     species-1 temperature kT_1 / (m0 c^2)
 //!     temperature_ratio               T_2 / T_1
-//!     perturb_velocity                load u_perturbed
 //!     u_total_cap                     cap on each species' total speed [c], in (0, 0.99)
 //!
 //! =============================================================================
@@ -428,7 +436,7 @@ namespace user
                      ux { ux }, uy { uy }, uz { uz },
                      ph { ph }, nmodes { nmodes } {}
 
-        //* u_perturbed [c] at x_Ph; zero when no modes were built (perturb_velocity = false or B_perturbed_rms = 0)
+        //* u_perturbed [c] at x_Ph; zero when no modes were built (IC2, IC4, or B_perturbed_rms = 0)
         Inline void operator()(const coord_t<D>& x_Ph, real_t& u_perturbed_x, real_t& u_perturbed_y, real_t& u_perturbed_z) const
         {
             u_perturbed_x = ZERO; u_perturbed_y = ZERO; u_perturbed_z = ZERO;
@@ -488,7 +496,7 @@ namespace user
                     array_t<real_t*> bx, array_t<real_t*> by, array_t<real_t*> bz,
                     array_t<real_t*> ph,
                     array_t<real_t*> kcx, array_t<real_t*> kcy, array_t<real_t*> kcz,
-                    std::size_t nmodes, const TurbVelocity<D>& vel, real_t u_motional_coeff, real_t sigma_h_per_B_sq) :
+                    std::size_t nmodes, const TurbVelocity<D>& vel, real_t u_motional_coeff, real_t sigma_h_per_B_sq, bool load_motional_E) :
                     B_guide { B_guide },
                     kx { kx }, ky { ky }, kz { kz },
                     bx { bx }, by { by }, bz { bz },
@@ -497,7 +505,8 @@ namespace user
                     nmodes { nmodes },
                     vel { vel },
                     u_motional_coeff { u_motional_coeff },
-                    sigma_h_per_B_sq { sigma_h_per_B_sq } {}
+                    sigma_h_per_B_sq { sigma_h_per_B_sq },
+                    load_motional_E { load_motional_E } {}
 
         //* B_perturbed component; comp: 0 -> x1, 1 -> x2, 2 -> x3
         Inline auto turb(const coord_t<D>& x_Ph, int comp) const -> real_t
@@ -523,7 +532,7 @@ namespace user
         Inline auto bx3(const coord_t<D>& x_Ph) const -> real_t { return B_guide + turb(x_Ph, 2); }
 
         //! =========================================================================
-        //! MOTIONAL ELECTRIC FIELD    E = -(u_motional x B)
+        //! MOTIONAL ELECTRIC FIELD    E = -(u_motional x B)     (IC1, IC2; IC3, IC4: E = 0)
         //!
         //! E gives both species the same acceleration per enthalpy, q_s (E + u_total_s x B) / h_s, so the plasma as a whole feels only J x B:
         //!     q_1 (u_total_1 - u_motional) / h_1 = q_2 (u_total_2 - u_motional) / h_2
@@ -537,6 +546,9 @@ namespace user
         //! =========================================================================
         Inline void motional_E(const coord_t<D>& x_Ph, real_t& Ex, real_t& Ey, real_t& Ez) const
         {
+            //* IC3, IC4: E = 0
+            if (!load_motional_E) { Ex = ZERO; Ey = ZERO; Ez = ZERO; return; }
+
             real_t u_perturbed_x = ZERO, u_perturbed_y = ZERO, u_perturbed_z = ZERO;
             vel(x_Ph, u_perturbed_x, u_perturbed_y, u_perturbed_z);
 
@@ -653,6 +665,7 @@ namespace user
         //!      along B:   AMP (curl B)_par
         //!      across B:  [AMP (curl B)_perp + sigma_h rho u_convection_perp] / (1 + sigma_h)
         //!  Nonzero only where E != 0; relative size ~ (u/c)^2. rho and u_motional are taken at first order (no recursion).
+        //!  Called only when drifts are loaded (IC1, IC2); with E = 0 the convection term is dropped.
         //! =========================================================================
         Inline void loaded_current(const coord_t<D>& x_Ph, real_t& current_x, real_t& current_y, real_t& current_z) const
         {
@@ -676,9 +689,13 @@ namespace user
                 curl_u_motional[i] = curl_u_perturbed[i] + u_motional_coeff * curl_hall[i];
             }
 
-            //* rho / AMP = div(E) = u_motional . curl(B) - B . curl(u_motional),  E = -(u_motional x B)
-            const real_t div_E = (u_motional[0] * curl_B_value[0] + u_motional[1] * curl_B_value[1] + u_motional[2] * curl_B_value[2])
-                               - (B[0] * curl_u_motional[0] + B[1] * curl_u_motional[1] + B[2] * curl_u_motional[2]);
+            //* rho / AMP = div(E) = u_motional . curl(B) - B . curl(u_motional),  E = -(u_motional x B); 0 when E is not loaded
+            real_t div_E = ZERO;
+            if (load_motional_E)
+            {
+                div_E = (u_motional[0] * curl_B_value[0] + u_motional[1] * curl_B_value[1] + u_motional[2] * curl_B_value[2])
+                      - (B[0] * curl_u_motional[0] + B[1] * curl_u_motional[1] + B[2] * curl_u_motional[2]);
+            }
 
             //* remove the convection current rho u_convection, then split by sigma_h
             real_t current[3];
@@ -692,8 +709,9 @@ namespace user
         array_t<real_t*>  kx, ky, kz, bx, by, bz, ph, kcx, kcy, kcz;
         std::size_t       nmodes { 0 };
         TurbVelocity<D>   vel {};                     //* empty -> u_perturbed = 0
-        real_t            u_motional_coeff { ZERO };  //* 0 for a pair plasma at equal temperatures
+        real_t            u_motional_coeff { ZERO };  //* 0 for a pair plasma at equal temperatures, and for IC3, IC4
         real_t            sigma_h_per_B_sq { ZERO };  //* sigma0 / w: local sigma_h = sigma_h_per_B_sq |B|^2 (0 -> J = AMP curl B)
+        bool              load_motional_E { false };  //* IC1, IC2: E = -(u_motional x B); IC3, IC4: E = 0
     };
 
     //! =========================================================================
@@ -706,6 +724,7 @@ namespace user
     //!  directions, h_s u_drift_species = sign(q_s) lambda (h_s = m_s <gamma_s> + T_s), so sum_s n_s h_s u_drift_species = 0 and
     //!        u_drift_species = sign(q_s) AMP J_loaded / ( h_s sum_t n_t/h_t ) = u_drift_coeff_s J_loaded.
     //!  Cold: the light species carries ~ m_heavy/(m_1 + m_2) of J. Pair at equal T: equal and opposite drifts.
+    //!  IC3, IC4: u_drift_coeff_s = 0 (J = 0).
     //!
     //!  The sampler gives each species the mean 3-velocity u_total_species and the injector loads uniform n_s, so the loaded current is
     //!  sum_s q_s n_s u_total_species = AMP J_loaded: u_perturbed cancels in a neutral plasma. After the charge-loading displacement the
@@ -831,7 +850,7 @@ namespace user
             //* 1. isotropic thermal four-velocity: exact Maxwell-Juttner at theta_s
             thermal_sample(x_Ph, v);
 
-            //* 2. current-carrying drift of this species, u_drift_species = u_drift_coeff_s J_loaded
+            //* 2. current-carrying drift of this species, u_drift_species = u_drift_coeff_s J_loaded (0 in IC3, IC4)
             real_t u_drift_species_x = ZERO, u_drift_species_y = ZERO, u_drift_species_z = ZERO;
             if (u_drift_coeff != ZERO)
             {
@@ -842,7 +861,7 @@ namespace user
                 u_drift_species_z = u_drift_coeff * current_z;
             }
 
-            //* 3. velocity perturbation common to both species, already capped in make_init
+            //* 3. velocity perturbation common to both species, already capped in make_init (0 in IC2, IC4)
             real_t u_perturbed_x, u_perturbed_y, u_perturbed_z;
             vel(x_Ph, u_perturbed_x, u_perturbed_y, u_perturbed_z);
 
@@ -901,7 +920,9 @@ namespace user
         const bool      turb_rand_amp;          //* true -> Gaussian random mode amplitudes
         const real_t    temperature;            //* species-1 temperature kT_1 / (m0 c^2)
         const real_t    temperature_ratio;      //* T_2 / T_1 (ratio of kT, not of theta)
-        const bool      perturb_velocity;       //* false -> u_perturbed = 0
+        const int       initial_condition;      //* 1-4, see the header
+        const bool      perturb_velocity;       //* IC1, IC3: load u_perturbed
+        const bool      load_current;           //* IC1, IC2: load J = AMP curl(B), E = -(u_motional x B) and rho = AMP div(E)
         const real_t    u_total_cap;            //* cap on |u_total_species| for both species [c]
 
         //? Geometry
@@ -919,7 +940,7 @@ namespace user
 
         real_t                u_perturbed_rms_alfven { ZERO };   //* Alfven-relation target for RMS |u_perturbed| [c]
         real_t                u_perturbed_cap_factor { ONE };    //* s <= 1 applied to u_perturbed by the u_total cap
-        real_t                u_perturbed_rms { ZERO };          //* RMS |u_perturbed| loaded = s u_perturbed_rms_alfven (0 if perturb_velocity = false)
+        real_t                u_perturbed_rms { ZERO };          //* RMS |u_perturbed| loaded = s u_perturbed_rms_alfven (0 in IC2, IC4)
         std::array<real_t, 3> u_perturbed_rms_component { ZERO, ZERO, ZERO };
 
         //* peaks on the host sampling grid, after the cap [c]
@@ -1022,6 +1043,9 @@ namespace user
             g.u_drift_coeff_1 = sign_1 * g.AMP / (g.enthalpy_per_particle_1 * inv_enthalpy_sum);
             g.u_drift_coeff_2 = sign_2 * g.AMP / (g.enthalpy_per_particle_2 * inv_enthalpy_sum);
 
+            //* IC3, IC4: no current-carrying drifts (J = 0), hence no Hall part of E either
+            if (!g.load_current) { g.u_drift_coeff_1 = ZERO; g.u_drift_coeff_2 = ZERO; }
+
             //* u_motional = u_perturbed + u_drift_1 + u_drift_2 (InitFields::motional_E): zero correction for a pair plasma at equal T
             g.u_motional_coeff = g.u_drift_coeff_1 + g.u_drift_coeff_2;
 
@@ -1044,7 +1068,7 @@ namespace user
                 //* computed even when perturb_velocity = false: the eddy-time estimate uses it
                 g.u_perturbed_rms_alfven = vA_h * g.B_perturbed_rms / B_ref_;
 
-                //* perturb_velocity = false -> target 0 -> empty table -> u_perturbed = 0 (drifts unaffected)
+                //* perturb_velocity = false (IC2, IC4) -> target 0 -> empty table -> u_perturbed = 0 (drifts unaffected)
                 const real_t u_perturbed_rms_target = g.perturb_velocity ? g.u_perturbed_rms_alfven : ZERO;
                 g.u_perturbed_rms           = u_perturbed_rms_target;
                 g.u_perturbed_rms_component = init_turbulence(g.Lx, g.Ly, g.Lz, is_3d, u_perturbed_rms_target,
@@ -1059,6 +1083,7 @@ namespace user
             //~ which keeps it solenoidal; the kinetic/magnetic fluctuation energy drops by s^2. f(s) is convex, so {f <= cap} is an interval
             //~ containing 0 and bisection finds its upper end. If f(0) > cap, the field needs more current than this density can carry
             //~ (u_drift ~ J / (n q)): lower kmax or B_perturbed_rms, or lower sigma0. Raising ppc0 does not help.
+            //~ IC3, IC4: u_drift_species = 0, so f(0) = 0 and the cap acts on the flow alone.
             {
                 const std::array<int, 3> counts = sampling_counts(g);
                 const std::size_t n_samples = (std::size_t)counts[0] * (std::size_t)counts[1] * (std::size_t)counts[2];
@@ -1238,12 +1263,12 @@ namespace user
             Kokkos::deep_copy(g.kcx_d, h_kcx); Kokkos::deep_copy(g.kcy_d, h_kcy);
             Kokkos::deep_copy(g.kcz_d, h_kcz);
 
-            //* g.turb_vel is filled above, so InitFields can hold it and serve E = -(u_motional x B) from ex1/ex2/ex3
+            //* g.turb_vel is filled above, so InitFields can hold it and serve E = -(u_motional x B) from ex1/ex2/ex3 (E = 0 in IC3, IC4)
             return InitFields<D> { g.B_guide,
                                    g.kx_d, g.ky_d, g.kz_d,
                                    g.bx_d, g.by_d, g.bz_d, g.ph_d,
                                    g.kcx_d, g.kcy_d, g.kcz_d, nm,
-                                   g.turb_vel, g.u_motional_coeff, g.sigma_h_per_B_sq };
+                                   g.turb_vel, g.u_motional_coeff, g.sigma_h_per_B_sq, g.load_current };
         }
 
         //? Densities in units of n0 (= ppc0 / V0, the TOTAL fiducial density). InitPrtls injects n_tot = 1 split evenly: n_s = 1/2.
@@ -1308,6 +1333,19 @@ namespace user
             raise::ErrorIf(std::floor((double)real_value) != (double)real_value,
                            key + " must be a whole number, but the input gives " + std::to_string((double)real_value), HERE);
             return static_cast<int>(real_value);
+        }
+
+        //? setup.initial_condition (required); B_perturbed in every IC: 1 = dB + flow + J, 2 = dB + J, 3 = dB + flow (J = 0, E = 0), 4 = dB only (J = 0, E = 0)
+        static auto read_initial_condition(const SimulationParams& p) -> int
+        {
+            raise::ErrorIf(p.contains("setup.perturb_velocity"),
+                           "setup.perturb_velocity is replaced by setup.initial_condition "
+                           "(1: dB + flow + J, 2: dB + J, 3: dB + flow, 4: dB only); remove it from the input", HERE);
+            raise::ErrorIf(!p.contains("setup.initial_condition"),
+                           "setup.initial_condition is required: 1 (dB + flow + J), 2 (dB + J), 3 (dB + flow, J = 0, E = 0), 4 (dB only, J = 0, E = 0)", HERE);
+            const int initial_condition_value = read_integer_setting(p, "setup.initial_condition", 1);
+            raise::ErrorIf(initial_condition_value < 1 || initial_condition_value > 4, "setup.initial_condition must be 1, 2, 3 or 4", HERE);
+            return initial_condition_value;
         }
 
         //? Parameter set by Entity itself (not the input) as float or double (real_t or simtime_t); get<T> needs the exact type, so accept both. Aborts if missing.
@@ -1397,7 +1435,9 @@ namespace user
             turb_rand_amp         { p.template get<bool>("setup.turb_rand_amp", true) },
             temperature           { read_real_setting(p, "setup.temperature", (real_t)0.01) },
             temperature_ratio     { read_real_setting(p, "setup.temperature_ratio", (real_t)1.0) },
-            perturb_velocity      { p.template get<bool>("setup.perturb_velocity", true) },
+            initial_condition     { read_initial_condition(p) },
+            perturb_velocity      { initial_condition == 1 || initial_condition == 3 },
+            load_current          { initial_condition == 1 || initial_condition == 2 },
             u_total_cap           { read_real_setting(p, "setup.u_total_cap", (real_t)0.7) },
             xmin                  { m.mesh().extent(in::x1).first },
             xmax                  { m.mesh().extent(in::x1).second },
@@ -1422,6 +1462,12 @@ namespace user
             const std::string SP2u    = is_pair ? "Positrons" : "Ions";
             const std::string sp2_tag = is_pair ? "e+" : "i";   //* subscript of omega_p for species 2
             const std::string title   = is_pair ? "Decaying turbulence (pair plasma)" : "Decaying turbulence (ion-electron plasma)";
+
+            //* initial-condition label for the printout
+            const std::string initial_condition_text = (initial_condition == 1) ? "IC1: dB + flow + current, E = -(u_motional x B) (self-consistent)"
+                                                     : (initial_condition == 2) ? "IC2: dB + current, no flow, E = -(u_motional x B)"
+                                                     : (initial_condition == 3) ? "IC3: dB + flow, J = 0, E = 0"
+                                                     :                            "IC4: dB only, no flow, J = 0, E = 0";
 
             const auto   nx1 = metadomain.mesh().n_active(in::x1);
             const auto   nx2 = metadomain.mesh().n_active(in::x2);
@@ -1623,9 +1669,10 @@ namespace user
                 return div;
             };
 
-            //* E = -(u_motional x B), u_motional = u_perturbed + u_motional_coeff J_first_order (mirrors InitFields::motional_E)
+            //* E = -(u_motional x B), u_motional = u_perturbed + u_motional_coeff J_first_order (mirrors InitFields::motional_E); 0 in IC3, IC4
             auto E_host = [&](double X, double Y, double Z, double& Ex, double& Ey, double& Ez)
             {
+                if (!load_current) { Ex = 0.0; Ey = 0.0; Ez = 0.0; return; }
                 double B_x, B_y, B_z, u_perturbed_x, u_perturbed_y, u_perturbed_z, curl_B_x, curl_B_y, curl_B_z;
                 B_host(X, Y, Z, B_x, B_y, B_z);
                 u_perturbed_host(X, Y, Z, u_perturbed_x, u_perturbed_y, u_perturbed_z);
@@ -1680,10 +1727,10 @@ namespace user
                         curl_B_deviation_max = std::max(curl_B_deviation_max, std::sqrt(SQR(curl_B[0] - curl_B_yee[0]) + SQR(curl_B[1] - curl_B_yee[1]) + SQR(curl_B[2] - curl_B_yee[2])));
                         divB_max             = std::max(divB_max, std::fabs(divB_host(X, Y, Z)));
 
-                        //* first-order current (sigma_h split) and drift current (adds the convection term), both J/AMP
-                        double first_order_current[3], loaded_current[3], div_E_analytic = 0.0;
+                        //* first-order current (sigma_h split) and drift current (adds the convection term), both J/AMP; IC3, IC4: no drift current, no charge
+                        double first_order_current[3], loaded_current[3] = { 0.0, 0.0, 0.0 }, div_E_analytic = 0.0;
                         host_first_order_current(B_perturbed_modes_host, (double)B_guide, (double)sigma_h_per_B_sq, X, Y, Z, first_order_current[0], first_order_current[1], first_order_current[2]);
-                        host_loaded_current(B_perturbed_modes_host, u_perturbed_modes_host, (double)B_guide, (double)sigma_h_per_B_sq, (double)u_motional_coeff, X, Y, Z, loaded_current[0], loaded_current[1], loaded_current[2], &div_E_analytic);
+                        if (load_current) { host_loaded_current(B_perturbed_modes_host, u_perturbed_modes_host, (double)B_guide, (double)sigma_h_per_B_sq, (double)u_motional_coeff, X, Y, Z, loaded_current[0], loaded_current[1], loaded_current[2], &div_E_analytic); }
 
                         //* f = sigma_local / (1 + sigma_local): share of J_perp carried by dE/dt
                         const double sigma_local = (double)sigma_h_per_B_sq * B_sq;
@@ -1745,16 +1792,19 @@ namespace user
                             }
                         }
 
-                        //* motional E = -(u x B) = B x u, split into ideal (u_perturbed) and Hall (u_motional_coeff J_first_order) parts; |xi_s| = (AMP/n_tot) |E|
-                        double hall_velocity[3], E_ideal[3], E_hall[3];
-                        for (int i = 0; i < 3; ++i) { hall_velocity[i] = (double)u_motional_coeff * first_order_current[i]; }
-                        cross(B_sample, u_perturbed, E_ideal);
-                        cross(B_sample, hall_velocity, E_hall);
-                        double E_total[3];
-                        for (int i = 0; i < 3; ++i) { E_total[i] = E_ideal[i] + E_hall[i]; }
-                        E_ideal_sq += dot(E_ideal, E_ideal);
-                        E_hall_sq  += dot(E_hall, E_hall);
-                        xi_max      = std::max(xi_max, (double)AMP / (double)N_TOTAL * std::sqrt(dot(E_total, E_total)));
+                        //* motional E = -(u x B) = B x u, split into ideal (u_perturbed) and Hall (u_motional_coeff J_first_order) parts; |xi_s| = (AMP/n_tot) |E|; IC3, IC4: E = 0
+                        if (load_current)
+                        {
+                            double hall_velocity[3], E_ideal[3], E_hall[3];
+                            for (int i = 0; i < 3; ++i) { hall_velocity[i] = (double)u_motional_coeff * first_order_current[i]; }
+                            cross(B_sample, u_perturbed, E_ideal);
+                            cross(B_sample, hall_velocity, E_hall);
+                            double E_total[3];
+                            for (int i = 0; i < 3; ++i) { E_total[i] = E_ideal[i] + E_hall[i]; }
+                            E_ideal_sq += dot(E_ideal, E_ideal);
+                            E_hall_sq  += dot(E_hall, E_hall);
+                            xi_max      = std::max(xi_max, (double)AMP / (double)N_TOTAL * std::sqrt(dot(E_total, E_total)));
+                        }
                     }
 
             const double inv_n = (n_samples > 0) ? 1.0 / (double)n_samples : 0.0;
@@ -1791,6 +1841,7 @@ namespace user
             //! Across B: the advective dE_perp/dt. Along B: E.curl(E)/|B|, the parallel displacement current that keeps E.B = 0.
             //! Reported as RMS fractions of AMP curl(B) (AMP cancels). Centred differences of the host mode sums on at most 64 points per axis
             //! (32 in 3D); dB/dt is cross-checked with curl(u_m x B) = u_m div(B) - B div(u_m) + (B.grad)u_m - (u_m.grad)B.
+            //! IC3, IC4: E = 0 and J = 0, so all of AMP curl(B) is displacement current (see the current budget); this estimate is skipped.
             //! =================================================================
             auto u_motional_host = [&](double X, double Y, double Z, double (&u_motional)[3])
             {
@@ -1800,7 +1851,7 @@ namespace user
                 for (int i = 0; i < 3; ++i) { u_motional[i] = u_perturbed_value[i] + (double)u_motional_coeff * current[i]; }
             };
 
-            const bool   E_present = E_ideal_present || (u_motional_coeff != ZERO);
+            const bool   E_present = load_current && (E_ideal_present || (u_motional_coeff != ZERO));
             const double fd_step   = 1.0e-3 * (double)l_inner;          //* well below the shortest injected wavelength
             const int    n_axes    = (D == Dim::_3D) ? 3 : 2;            //* simulated directions; d/dz = 0 in 2D
             double unloaded_perp_sq = 0.0, unloaded_par_sq = 0.0, unloaded_curl_B_sq = 0.0;
@@ -1964,6 +2015,7 @@ namespace user
             oss << "\n"
                 << "===========================================================\n"
                 << title << "\n"
+                << "Initial condition: " << initial_condition_text << "\n"
                 << "===========================================================\n\n";
 
             //! ---- GEOMETRY ----
@@ -2058,19 +2110,21 @@ namespace user
                 << kv1("Eddy time 1/(k_min u_perturbed_rms)") << t_eddy << ((u_perturbed_rms > ZERO) ? "" : "  (Alfven target; no flow loaded)") << "\n\n";
 
             //! ---- CURRENT ----
-            oss << "CURRENT\n"
+            oss << "CURRENT" << (load_current ? "" : "  (NOT loaded: J = 0 and E = 0 at t = 0; all of AMP curl(B) is displacement current)") << "\n"
                 << kv1("AMP = d0^2/rho0") << AMP << "\n";
-            if (E_ideal_present) { oss << kv1("Hall / ideal part of E (RMS)") << E_hall_over_ideal << "\n"; }
-            else                 { oss << kv1("Hall / ideal part of E (RMS)") << "n/a (u_perturbed = 0)\n"; }
-            oss << kv1("Displacement share f of J_perp") << "mean " << perp_reduction_mean << ", max " << perp_reduction_max << "  (f = sigma_h/(1 + sigma_h), local)\n"
-                << "\tCurrent distribution " << budget_along << "  [n0 e c]\n"
+            if (!load_current)        { oss << kv1("Hall / ideal part of E (RMS)") << "n/a (E = 0)\n"; }
+            else if (E_ideal_present) { oss << kv1("Hall / ideal part of E (RMS)") << E_hall_over_ideal << "\n"; }
+            else                      { oss << kv1("Hall / ideal part of E (RMS)") << "n/a (u_perturbed = 0)\n"; }
+            if (load_current) { oss << kv1("Displacement share f of J_perp") << "mean " << perp_reduction_mean << ", max " << perp_reduction_max << "  (f = sigma_h/(1 + sigma_h), local)\n"; }
+            else              { oss << kv1("Displacement share f of J_perp") << "n/a (J = 0)\n"; }
+            oss << "\tCurrent distribution " << budget_along << "  [n0 e c]\n"
                 << kv2("Total = AMP curl(B)") << required_rms << "  (100%)\n"
                 << kv2("Particle drift") << drift_along << "  (" << percent_of_required(drift_along) << ")\n"
                 << kv2("Convection (polarisation charge)") << convection_along << "  (" << percent_of_required(convection_along) << ")\n"
                 << kv2("Displacement current (dE/dt)") << displacement_along << "  (" << percent_of_required(displacement_along) << ")\n"
                 << "\tCurrent distribution " << budget_across << "  [n0 e c, RMS]\n"
                 << kv2("Particles (= -displacement current)") << particle_across_rms << "  (" << percent_of_required(particle_across_rms) << across_note << ")\n"
-                << kv1("Share of J (electrons, " + sp2s + ")") << "(" << current_share_1 << ", " << current_share_2 << ")  (zero net momentum)\n"
+                << kv1("Share of J (electrons, " + sp2s + ")") << "(" << current_share_1 << ", " << current_share_2 << ")  (zero net momentum" << (load_current ? "" : "; not used, J = 0") << ")\n"
                 << kv1("max |u_drift| [c] (electrons, " + sp2s + ")") << "(" << peak_u_drift_1 << ", " << peak_u_drift_2 << ")\n"
                 << kv1("max |u_drift| / v_th (electrons, " + sp2s + ")") << "(" << drift_over_thermal_1 << ", " << drift_over_thermal_2 << ")  (>~ 1: streaming instabilities)\n\n";
 
@@ -2087,20 +2141,26 @@ namespace user
                     << kv1("Turbulent kinetic / magnetic energy") << bulk_to_magnetic << "  (w u^2 / (sigma0 dB^2), non-relativistic)\n";
                 if (sigma_c_valid) { oss << kv1("Cross-helicity sigma_c") << sigma_c << "  (0 on average over seeds)\n"; }
                 else               { oss << kv1("Cross-helicity sigma_c") << "n/a\n"; }
+                if (!load_current) { oss << kv1("Motional E") << "NOT loaded: the flow crosses B at E = 0 (not frozen in at t = 0)\n"; }
             }
             oss << "\n";
 
             //! ---- UNLOADED DISPLACEMENT CURRENT ----
-            oss << "UNLOADED DISPLACEMENT CURRENT AT t = 0 (estimates, RMS fraction of AMP curl(B))\n"
-                << "\tThe run starts with a transient of about this relative size; both vanish when E = 0 at t = 0\n";
-            if (E_present)
+            oss << "UNLOADED DISPLACEMENT CURRENT AT t = 0 (estimates, RMS fraction of AMP curl(B))\n";
+            if (!load_current)
             {
-                oss << kv1("Advective dE_perp/dt") << percent_text(unloaded_perp_fraction) << "  (flow and field advection; grows with vA/c)\n"
+                oss << "\tJ = 0 and E = 0: all of AMP curl(B) is displacement current at t = 0 (inductive transient; see CURRENT)\n\n";
+            }
+            else if (E_present)
+            {
+                oss << "\tThe run starts with a transient of about this relative size; both vanish when E = 0 at t = 0\n"
+                    << kv1("Advective dE_perp/dt") << percent_text(unloaded_perp_fraction) << "  (flow and field advection; grows with vA/c)\n"
                     << kv1("Parallel dE/dt (keeps E.B = 0)") << percent_text(unloaded_par_fraction) << "  (= E.curl(E)/|B|; grows as (u/c)^2)\n\n";
             }
             else
             {
-                oss << kv1("Advective dE_perp/dt") << "0  (E = 0 at t = 0)\n"
+                oss << "\tThe run starts with a transient of about this relative size; both vanish when E = 0 at t = 0\n"
+                    << kv1("Advective dE_perp/dt") << "0  (E = 0 at t = 0)\n"
                     << kv1("Parallel dE/dt (keeps E.B = 0)") << "0  (E = 0 at t = 0)\n\n";
             }
 
@@ -2136,10 +2196,18 @@ namespace user
             oss << "CONSISTENCY CHECKS\n"
                 << kv1("max |u_total_species| (<= cap)") << peak_u_total_both << "\n"
                 << kv1("max|curl B - curl B Yee| / max (->0)") << ampere_deviation << "\n"
-                << kv1("max|div B| / max|curl B|, Yee (->0)") << divB_over_curlB << "\n"
-                << kv1("Displacement current along B / required") << displacement_along_B << "  (->0: E.B stays 0)\n"
-                << kv1("Displacement current vs f (A - rho u)_perp") << displacement_theory_rel << "  (->0, relative)\n"
-                << kv1("dB/dt: curl(E) vs product rule") << (E_present ? std::to_string(dB_dt_check) : std::string("n/a (E = 0)")) << "  (->0, relative)\n"
+                << kv1("max|div B| / max|curl B|, Yee (->0)") << divB_over_curlB << "\n";
+            if (load_current)
+            {
+                oss << kv1("Displacement current along B / required") << displacement_along_B << "  (->0: E.B stays 0)\n"
+                    << kv1("Displacement current vs f (A - rho u)_perp") << displacement_theory_rel << "  (->0, relative)\n";
+            }
+            else
+            {
+                oss << kv1("Displacement current along B / required") << "n/a (J not loaded)\n"
+                    << kv1("Displacement current vs f (A - rho u)_perp") << "n/a (J not loaded)\n";
+            }
+            oss << kv1("dB/dt: curl(E) vs product rule") << (E_present ? std::to_string(dB_dt_check) : std::string("n/a (E = 0)")) << "  (->0, relative)\n"
                 << kv1("lambda_D / dx (>~ 1/3)") << lD_ratio << "\n"
                 << kv1("Omega_ce dt at max|B| (<~ 0.1-0.2)") << gyration_per_step << "\n"
                 << kv1("max charge displacement [cells]") << peak_displacement_cells << "  (must be << the local subdomain)\n\n";
@@ -2192,7 +2260,7 @@ namespace user
         //! =====================================================================
         //!  INITIALISE PARTICLES
         //!  Maxwell-Juttner at theta_s, drifting at u_total_species = u_perturbed + u_drift_species (TurbCurrentDist); after the
-        //!  charge-loading displacement each velocity is drawn again at the particle's final position (load_charge_density).
+        //!  charge-loading displacement (IC1, IC2) each velocity is drawn again at the particle's final position (load_charge_density).
         //! =====================================================================
         void InitPrtls(Domain<S, M>& local_domain)
         {
@@ -2205,7 +2273,7 @@ namespace user
             //? total injected density N_TOTAL = 1, split evenly (n_s = N_PER_SP)
             arch::InjectNonUniform<S, M, decltype(edist_1), decltype(edist_2), decltype(sdist)>(params, local_domain, { 1, 2 }, { edist_1, edist_2 }, sdist, N_TOTAL);
 
-            //? charge density of the motional E field, then velocities redrawn at the displaced positions
+            //? charge density of the motional E field, then velocities redrawn at the displaced positions (IC3, IC4: redrawn in place)
             load_charge_density(local_domain, edist_1, edist_2);
 
             //? Gauss-law check of the loaded state: deposited charge vs AMP div(E)
@@ -2315,7 +2383,7 @@ namespace user
         }
 
         //! =====================================================================
-        //!  GAUSS LAW CONSTRAINT: load the charge density the motional E field needs
+        //!  GAUSS LAW CONSTRAINT: load the charge density the motional E field needs (IC1, IC2)
         //!
         //!  WHY A CHARGE DENSITY?  With E = -(u_motional x B),
         //*     div(E) = -B.(curl u_motional) + u_motional.(curl B) != 0.
@@ -2334,6 +2402,9 @@ namespace user
         //!  ACCURACY: the linear response dn_s = -n_s div(xi_s) leaves O((div xi)^2). Velocities are redrawn at the displaced positions.
         //!  2D: d/dz = 0, so E_z carries no charge and no z-displacement is applied.
         //!
+        //!  IC3, IC4: E = 0, so no particle is moved; the velocities are still redrawn at the particle positions, because the injector
+        //!  evaluates the velocity distribution at the cell centre.
+        //!
         //! =====================================================================
         //!  BOUNDARY BOOKKEEPING (normally done by the pusher, kernels/pushers/sr.hpp)
         //*   1. PERIODIC WRAP on faces where this subdomain's particle BC is PERIODIC (it spans the box in that direction).
@@ -2347,6 +2418,9 @@ namespace user
             //* local copies: a device lambda must not capture `this`
             const auto flds   = init_flds;
             const auto metric = local_domain.mesh.metric;
+
+            //* IC1, IC2: displace along E; IC3, IC4: E = 0, velocities redrawn in place
+            const bool displace_particles = load_current;
 
             //* local active cell counts, for the wrap and the range test
             const int ni1 = static_cast<int>(local_domain.mesh.n_active(in::x1));
@@ -2414,67 +2488,70 @@ namespace user
                     }
                     metric.template convert<Crd::Cd, Crd::XYZ>(x_Cd, x_Ph);
 
-                    //* the same E the field setter wrote, at the particle
-                    real_t Ex = ZERO, Ey = ZERO, Ez = ZERO;
-                    flds.motional_E(x_Ph, Ex, Ey, Ez);
-
-                    x_Ph[0] += coef * Ex;
-                    x_Ph[1] += coef * Ey;
-                    if constexpr (D == Dim::_3D) { x_Ph[2] += coef * Ez; }
-
-                    //* back to code coords; floor (not truncation) keeps dx in [0, 1) for negative x_Cd
-                    metric.template convert<Crd::XYZ, Crd::Cd>(x_Ph, x_Cd);
-
-                    //* split into (cell, offset); prtldx_t is float, so an offset that rounds to 1 is carried into the cell index
-                    auto split = [](real_t x, int& cell, prtldx_t& off)
+                    if (displace_particles)
                     {
-                        cell = static_cast<int>(math::floor(x));
-                        off  = static_cast<prtldx_t>(x - static_cast<real_t>(cell));
-                        if (off >= static_cast<prtldx_t>(1)) { off = static_cast<prtldx_t>(0); ++cell; }
-                    };
+                        //* the same E the field setter wrote, at the particle
+                        real_t Ex = ZERO, Ey = ZERO, Ez = ZERO;
+                        flds.motional_E(x_Ph, Ex, Ey, Ez);
 
-                    int c1 = 0, c2 = 0, c3 = 0;
-                    prtldx_t o1 = ZERO, o2 = ZERO, o3 = ZERO;
-                    split(x_Cd[0], c1, o1);
-                    split(x_Cd[1], c2, o2);
-                    if constexpr (D == Dim::_3D) { split(x_Cd[2], c3, o3); }
+                        x_Ph[0] += coef * Ex;
+                        x_Ph[1] += coef * Ey;
+                        if constexpr (D == Dim::_3D) { x_Ph[2] += coef * Ez; }
 
-                    //* (1) periodic wrap on faces this subdomain owns outright
-                    if      (c1 < 0   && per1min) { c1 += ni1; }
-                    else if (c1 >= ni1 && per1max) { c1 -= ni1; }
-                    if      (c2 < 0   && per2min) { c2 += ni2; }
-                    else if (c2 >= ni2 && per2max) { c2 -= ni2; }
-                    if constexpr (D == Dim::_3D)
-                    {
-                        if      (c3 < 0   && per3min) { c3 += ni3; }
-                        else if (c3 >= ni3 && per3max) { c3 -= ni3; }
+                        //* back to code coords; floor (not truncation) keeps dx in [0, 1) for negative x_Cd
+                        metric.template convert<Crd::XYZ, Crd::Cd>(x_Ph, x_Cd);
+
+                        //* split into (cell, offset); prtldx_t is float, so an offset that rounds to 1 is carried into the cell index
+                        auto split = [](real_t x, int& cell, prtldx_t& off)
+                        {
+                            cell = static_cast<int>(math::floor(x));
+                            off  = static_cast<prtldx_t>(x - static_cast<real_t>(cell));
+                            if (off >= static_cast<prtldx_t>(1)) { off = static_cast<prtldx_t>(0); ++cell; }
+                        };
+
+                        int c1 = 0, c2 = 0, c3 = 0;
+                        prtldx_t o1 = ZERO, o2 = ZERO, o3 = ZERO;
+                        split(x_Cd[0], c1, o1);
+                        split(x_Cd[1], c2, o2);
+                        if constexpr (D == Dim::_3D) { split(x_Cd[2], c3, o3); }
+
+                        //* (1) periodic wrap on faces this subdomain owns outright
+                        if      (c1 < 0   && per1min) { c1 += ni1; }
+                        else if (c1 >= ni1 && per1max) { c1 -= ni1; }
+                        if      (c2 < 0   && per2min) { c2 += ni2; }
+                        else if (c2 >= ni2 && per2max) { c2 -= ni2; }
+                        if constexpr (D == Dim::_3D)
+                        {
+                            if      (c3 < 0   && per3min) { c3 += ni3; }
+                            else if (c3 >= ni3 && per3max) { c3 -= ni3; }
+                        }
+
+                        const bool im1 = (c1 < 0),  ip1 = (c1 >= ni1);
+                        const bool jm1 = (c2 < 0),  jp1 = (c2 >= ni2);
+                        const bool km1 = (D == Dim::_3D) && (c3 < 0);
+                        const bool kp1 = (D == Dim::_3D) && (c3 >= ni3);
+                        const bool outside = im1 || ip1 || jm1 || jp1 || km1 || kp1;
+
+                        bool tagged = false;
+                        //* (2) hand anything still out of range to the exchange
+                        if (outside)
+                        {
+                            if constexpr (D == Dim::_2D)
+                                tag(p) = mpi::SendTag(tag(p), im1, ip1, jm1, jp1);
+                            else
+                                tag(p) = mpi::SendTag(tag(p), im1, ip1, jm1, jp1, km1, kp1);
+
+                            tagged = (tag(p) != ParticleTag::alive);
+                        }
+                        //* (3) guard: never leave an untagged particle out of range
+                        if (outside && !tagged) { return; }
+
+                        i1(p) = c1; dx1(p) = o1;
+                        i2(p) = c2; dx2(p) = o2;
+                        if constexpr (D == Dim::_3D) { i3(p) = c3; dx3(p) = o3; }
                     }
 
-                    const bool im1 = (c1 < 0),  ip1 = (c1 >= ni1);
-                    const bool jm1 = (c2 < 0),  jp1 = (c2 >= ni2);
-                    const bool km1 = (D == Dim::_3D) && (c3 < 0);
-                    const bool kp1 = (D == Dim::_3D) && (c3 >= ni3);
-                    const bool outside = im1 || ip1 || jm1 || jp1 || km1 || kp1;
-
-                    bool tagged = false;
-                    //* (2) hand anything still out of range to the exchange
-                    if (outside)
-                    {
-                        if constexpr (D == Dim::_2D)
-                            tag(p) = mpi::SendTag(tag(p), im1, ip1, jm1, jp1);
-                        else
-                            tag(p) = mpi::SendTag(tag(p), im1, ip1, jm1, jp1, km1, kp1);
-
-                        tagged = (tag(p) != ParticleTag::alive);
-                    }
-                    //* (3) guard: never leave an untagged particle out of range
-                    if (outside && !tagged) { return; }
-
-                    i1(p) = c1; dx1(p) = o1;
-                    i2(p) = c2; dx2(p) = o2;
-                    if constexpr (D == Dim::_3D) { i3(p) = c3; dx3(p) = o3; }
-
-                    //* (4) redraw the velocity at the displaced position (the mode sums are box-periodic, so an unwrapped x_Ph is fine)
+                    //* (4) redraw the velocity at the (displaced) position (the mode sums are box-periodic, so an unwrapped x_Ph is fine)
                     vec_t<Dim::_3D> four_velocity { ZERO };
                     edist(x_Ph, four_velocity);
                     ux1(p) = four_velocity[0];
